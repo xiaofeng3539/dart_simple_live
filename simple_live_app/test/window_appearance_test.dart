@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_acrylic/flutter_acrylic.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
+import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_app/services/window_appearance_controller.dart';
 import 'package:simple_live_app/widgets/settings/window_material_settings.dart';
@@ -23,18 +25,25 @@ void main() {
   var build = 22621;
   var transparency = true;
   var fail = false;
+  int? rejectedBackdrop;
   setUp(() {
     storage = Get.put<LocalStorageService>(_Storage()) as _Storage;
     effects = [];
     build = 22621;
     transparency = true;
     fail = false;
+    rejectedBackdrop = null;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(
         const MethodChannel('simple_live/window'), (call) async {
       if (call.method == 'appearanceCapabilities') {
         return {'build': build, 'transparency': transparency};
+      }
+      if (call.method == 'appearanceStyle' &&
+          rejectedBackdrop != null &&
+          call.arguments['expectedBackdrop'] == rejectedBackdrop) {
+        throw PlatformException(code: 'backdrop');
       }
       return null;
     });
@@ -98,16 +107,30 @@ void main() {
     expect(storage.values['WindowMaterial'], WindowMaterial.micaAlt.index);
   });
   testWidgets('窄窗口保留五种材质，移除边框开关，选择立即保存', (tester) async {
-    tester.view.physicalSize = const Size(360, 780);
-    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(540, 630);
+    tester.view.devicePixelRatio = 1.5;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final controller = Get.put(WindowAppearanceController(isWindows: true));
     await tester.runAsync(controller.initialize);
-    await tester.pumpWidget(const MaterialApp(home: Scaffold(
-        body: SingleChildScrollView(child: WindowMaterialSettings()))));
-    await tester.tap(find.byType(DropdownButtonFormField<WindowMaterial>));
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData.dark(),
+        home: const Scaffold(
+            body: SingleChildScrollView(child: WindowMaterialSettings()))));
+    final trigger = find.widgetWithText(OutlinedButton, '轻薄亚克力');
+    final anchor = tester.getRect(trigger);
+    await tester.tap(trigger);
     await tester.pumpAndSettle();
+    final items = find.byType(MenuItemButton);
+    expect(items, findsNWidgets(5));
+    final first = tester.getRect(items.first);
+    expect(first.width, inInclusiveRange(200, 260));
+    expect(first.left - anchor.left, inInclusiveRange(0, 12));
+    expect(first.top - anchor.bottom, inInclusiveRange(0, 16));
+    expect(
+        find.descendant(
+            of: items.first, matching: find.byIcon(Icons.check_rounded)),
+        findsOneWidget);
     for (final material in WindowMaterial.values) {
       expect(find.text(material.label), findsWidgets);
     }
@@ -116,6 +139,26 @@ void main() {
     expect(storage.values['WindowMaterial'], WindowMaterial.micaAlt.index);
     expect(find.byType(Switch), findsNothing);
     expect(find.textContaining('边框'), findsNothing);
+
+    tester.view.physicalSize = const Size(1500, 630);
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData.light(),
+        home: const Scaffold(
+            body: Align(
+                alignment: Alignment.bottomLeft,
+                child: SizedBox(
+                    height: 170,
+                    child: SingleChildScrollView(
+                        child: WindowMaterialSettings()))))));
+    final lowerTrigger = find.widgetWithText(OutlinedButton, '云母 Alt');
+    final lowerAnchor = tester.getRect(lowerTrigger);
+    await tester.tap(lowerTrigger);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(items.last).bottom, lessThan(lowerAnchor.top));
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(items, findsNothing);
     expect(tester.takeException(), isNull);
   });
   test('默认轻薄亚克力，所有材质均能切换且重启恢复偏好', () async {
@@ -154,6 +197,20 @@ void main() {
     expect(controller.effective.value, WindowMaterial.solid);
     expect(controller.theme(ThemeData.light()).scaffoldBackgroundColor.a, 1);
   });
+
+  test('DWM 拒绝所选背景时清理原生效果，保留偏好供恢复', () async {
+    final controller = WindowAppearanceController(isWindows: true);
+    await controller.initialize();
+    rejectedBackdrop = 4;
+    await controller.setMaterial(WindowMaterial.micaAlt);
+    expect(controller.selected.value, WindowMaterial.micaAlt);
+    expect(controller.effective.value, WindowMaterial.solid);
+    expect(storage.values['WindowMaterial'], WindowMaterial.micaAlt.index);
+    expect(effects.last.arguments['effect'], WindowEffect.solid.index);
+    rejectedBackdrop = null;
+    await controller.apply();
+    expect(controller.effective.value, WindowMaterial.micaAlt);
+  });
   test('旧边框偏好不影响材质，深浅色更新不改变选择', () async {
     storage.values['WindowBorder'] = false;
     final controller = WindowAppearanceController(isWindows: true);
@@ -180,5 +237,34 @@ void main() {
     expect(theme.scaffoldBackgroundColor, Colors.transparent);
     expect(theme.appBarTheme.backgroundColor, Colors.transparent);
     expect(theme.navigationRailTheme.backgroundColor!.a, lessThan(1));
+  });
+
+  test('浅色窗口保留原生背景，并在同一背板下呈现五种可区分的基色', () async {
+    final controller = WindowAppearanceController(isWindows: true);
+    await controller.initialize();
+    final rendered = <Color>[];
+    for (final material in WindowMaterial.values) {
+      await controller.setMaterial(material);
+      final tint = controller.tint(AppStyle.lightTheme);
+      if (material != WindowMaterial.solid) {
+        expect(tint.a, lessThan(1));
+        if (material == WindowMaterial.lightAcrylic) {
+          expect(tint.a, lessThan(0.85));
+        }
+        expect(controller.theme(AppStyle.lightTheme).cardTheme.color!.a,
+            lessThan(1));
+      } else {
+        expect(tint, AppColors.lightCanvas);
+      }
+      final sample = Color.alphaBlend(tint, AppColors.lightNavigation);
+      for (final previous in rendered) {
+        expect(
+            (sample.r - previous.r).abs() +
+                (sample.g - previous.g).abs() +
+                (sample.b - previous.b).abs(),
+            greaterThan(8 / 255));
+      }
+      rendered.add(sample);
+    }
   });
 }

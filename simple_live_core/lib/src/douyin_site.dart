@@ -1108,19 +1108,48 @@ class DouyinSite implements LiveSite {
 
   /// 关注刷新专用轻量接口：走签名 enter API，开启底层连接故障单次重试；
   /// 命中 444/空响应时，可在调用方的总预算内刷新访客会话并重试。
-  Future<Map> _getFollowRoomDataByApi(String webRid, CancelToken cancel) async {
-    final requestHeader = {
-      ...await getRequestHeaders(),
-      "Referer": "https://live.douyin.com/$webRid",
-    };
+  Future<LiveFollowStatus> _getFollowStatusByApi(
+    String webRid,
+    CancelToken cancel,
+  ) async {
+    // Startup may already be acquiring a visitor session. Share that request
+    // before taking the header snapshot instead of racing it with stale headers.
+    if (cookie.isEmpty && _visitorCookieRequest != null) {
+      try {
+        await _refreshVisitorCookie().timeout(const Duration(milliseconds: 750));
+      } catch (error) {
+        CoreLog.error(error);
+      }
+    }
     final uri = _buildWebEnterUri(webRid);
-    try {
-      return await _loadWebEnterData(
+    Future<LiveFollowStatus> read() async {
+      if (cancel.isCancelled) throw cancel.cancelError!;
+      final data = await _loadWebEnterData(
         await DouyinSign.getAbogusUrlAsync(uri.toString(), kDefaultUserAgent),
-        requestHeader,
+        {
+          ...await getRequestHeaders(),
+          'Referer': 'https://live.douyin.com/$webRid',
+        },
         cancel: cancel,
         allowRetry: true,
       );
+      // _loadWebEnterData validates the envelope and first room object.
+      final room = (data['data'] as List).first as Map;
+      final status = int.tryParse(room['status']?.toString() ?? '');
+      if (status == null) {
+        throw CoreError('抖音房间未返回直播状态', kind: CoreErrorKind.parse);
+      }
+      return _buildFollowStatusFromRoom(
+        webRid: webRid,
+        isLive: status == 2,
+        room: room,
+        webPartition: douyinWebPartition(room, data),
+        context: data,
+      );
+    }
+
+    try {
+      return await read();
     } catch (error) {
       final isEmptyData =
           error is FormatException ||
@@ -1141,16 +1170,7 @@ class DouyinSite implements LiveSite {
         CoreLog.error(refreshError);
       }
       if (cancel.isCancelled) rethrow;
-      final refreshedHeaders = {
-        ...await getRequestHeaders(),
-        'Referer': 'https://live.douyin.com/$webRid',
-      };
-      return _loadWebEnterData(
-        await DouyinSign.getAbogusUrlAsync(uri.toString(), kDefaultUserAgent),
-        refreshedHeaders,
-        cancel: cancel,
-        allowRetry: true,
-      );
+      return read();
     }
   }
 
@@ -1768,8 +1788,9 @@ class DouyinSite implements LiveSite {
     required Map? webPartition,
     required Map? context,
   }) {
+    final stats = room['room_view_stats'];
     final onlineVal =
-        int.tryParse('${room['room_view_stats']?['display_value']}') ?? 0;
+        stats is Map ? int.tryParse('${stats['display_value']}') ?? 0 : 0;
     return _resolveDouyinFollowStatus(
       isLive: isLive,
       resolvedRoomId: webRid,
@@ -1801,17 +1822,19 @@ class DouyinSite implements LiveSite {
     var webRid = roomId;
     if (roomId.length > 16) {
       final reflow = await _getRoomDataByRoomId(roomId);
-      final room = reflow['data']?['room'];
-      if (room is! Map) {
+      final context = reflow['data'];
+      if (context is! Map || context['room'] is! Map) {
         throw CoreError('抖音房间未返回数据', kind: CoreErrorKind.parse);
       }
-      webRid = room['owner']?['web_rid']?.toString() ?? roomId;
+      final room = context['room'] as Map;
+      final owner = room['owner'];
+      final resolved = owner is Map ? owner['web_rid']?.toString().trim() : null;
+      if (resolved != null && resolved.isNotEmpty) webRid = resolved;
       final status = int.tryParse(room['status']?.toString() ?? '');
       if (status == null) {
         throw CoreError('抖音房间未返回直播状态', kind: CoreErrorKind.parse);
       }
       if (status != 4) {
-        final context = reflow['data'] is Map ? reflow['data'] as Map : null;
         return _buildFollowStatusFromRoom(
           webRid: webRid,
           isLive: status == 2,
@@ -1822,10 +1845,9 @@ class DouyinSite implements LiveSite {
       }
     }
 
-    final Map data;
     final apiCancel = CancelToken();
     try {
-      data = await _getFollowRoomDataByApi(webRid, apiCancel).timeout(
+      return await _getFollowStatusByApi(webRid, apiCancel).timeout(
         const Duration(milliseconds: 3500),
         onTimeout: () => throw CoreError(
           '抖音关注状态请求超时', kind: CoreErrorKind.timeout,
@@ -1849,22 +1871,6 @@ class DouyinSite implements LiveSite {
     } finally {
       apiCancel.cancel('douyin_follow_api_finished');
     }
-    final rooms = data['data'];
-    final roomData = rooms is List && rooms.isNotEmpty ? rooms.first : null;
-    if (roomData is! Map) {
-      throw CoreError('抖音房间未返回直播数据', kind: CoreErrorKind.parse);
-    }
-    final status = int.tryParse(roomData['status']?.toString() ?? '');
-    if (status == null) {
-      throw CoreError('抖音房间未返回直播状态', kind: CoreErrorKind.parse);
-    }
-    return _buildFollowStatusFromRoom(
-      webRid: webRid,
-      isLive: status == 2,
-      room: roomData,
-      webPartition: douyinWebPartition(roomData, data),
-      context: data,
-    );
   }
 
   @override

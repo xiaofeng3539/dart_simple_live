@@ -464,8 +464,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     Color styleColor = Color(AppSettingsController.instance.styleColor.value);
     return DynamicColorBuilder(
         builder: ((ColorScheme? lightDynamic, ColorScheme? darkDynamic) {
-      ColorScheme? lightColorScheme;
-      ColorScheme? darkColorScheme;
+      final ColorScheme lightColorScheme;
+      final ColorScheme darkColorScheme;
       if (lightDynamic != null && darkDynamic != null && isDynamicColor) {
         lightColorScheme = lightDynamic;
         darkColorScheme = darkDynamic;
@@ -477,7 +477,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         darkColorScheme = ColorScheme.fromSeed(
             seedColor: styleColor, brightness: Brightness.dark);
       }
-      return GetMaterialApp(
+      // Material preferences drive theme changes without reassembling the widget tree.
+      Widget buildApp() => GetMaterialApp(
         title: "Simple Live",
         theme: Get.find<WindowAppearanceController>().theme(
             AppStyle.lightThemeFor(lightColorScheme)),
@@ -595,6 +596,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           },
         ),
       );
+      return Obx(buildApp);
     }));
   }
 }

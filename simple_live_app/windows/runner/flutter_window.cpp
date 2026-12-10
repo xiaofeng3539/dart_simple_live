@@ -209,6 +209,19 @@ bool FlutterWindow::OnCreate() {
             DwmSetWindowAttribute(GetHandle(), 1029, &off, sizeof(off));
             DwmSetWindowAttribute(GetHandle(), 35, &default_color, sizeof(default_color));
           }
+          // The acrylic plugin reports success even if DWM rejects the backdrop.
+          // Attribute 38 is public on Windows 11 22H2 and newer.
+          const auto expected = args->find(flutter::EncodableValue("expectedBackdrop"));
+          if (expected != args->end()) {
+            const auto* type = std::get_if<int32_t>(&expected->second);
+            int actual = 0;
+            const HRESULT status =
+                DwmGetWindowAttribute(GetHandle(), 38, &actual, sizeof(actual));
+            if (!type || FAILED(status) || actual != *type) {
+              result->Error("backdrop", "DWM did not apply the requested backdrop");
+              return;
+            }
+          }
           result->Success();
         } else {
           result->NotImplemented();

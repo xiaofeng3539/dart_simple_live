@@ -222,6 +222,70 @@ void main() {
     expect(status.title, '测试直播');
   });
 
+  test('抖音关注接口首个响应缺少开播状态时，在访客会话重试后恢复', () async {
+    var requests = 0;
+    var renewals = 0;
+    mockHttp((options) {
+      if (options.method == 'HEAD') {
+        renewals++;
+        return response(options, '', headers: {
+          'set-cookie': ['ttwid=fresh; Path=/'],
+        });
+      }
+      final attempt = ++requests;
+      return response(options, {
+        'data': {
+          'data': [
+            if (attempt == 1)
+              {'title': '缺少状态'}
+            else
+              {'status': '2', 'title': '已恢复', 'room_view_stats': 0},
+          ],
+        },
+      });
+    });
+    final status = await DouyinSite().getFollowStatus(roomId: '123');
+    expect(status.isLive, isTrue);
+    expect(status.title, '已恢复');
+    expect(requests, 2);
+    expect(renewals, 1);
+  });
+
+  test('关注状态首发复用正在预热的访客会话', () async {
+    final headStarted = Completer<void>();
+    final issueCookie = Completer<void>();
+    var heads = 0;
+    final cookies = <Object?>[];
+    HttpClient.instance.dio.interceptors.add(InterceptorsWrapper(
+      onRequest: (options, handler) async {
+        if (options.method == 'HEAD') {
+          heads++;
+          headStarted.complete();
+          await issueCookie.future;
+          handler.resolve(response(options, '', headers: {
+            'set-cookie': ['ttwid=warm; Path=/'],
+          }));
+          return;
+        }
+        cookies.add(options.headers['cookie']);
+        handler.resolve(response(options, {
+          'data': {
+            'data': [{'status': 2}],
+          },
+        }));
+      },
+    ));
+    final site = DouyinSite();
+    final warmup = site.warmup();
+    await headStarted.future;
+    final status = site.getFollowStatus(roomId: '123');
+    issueCookie.complete();
+    expect((await status).isLive, isTrue);
+    await warmup;
+    expect(heads, 1);
+    expect(cookies, ['ttwid=warm']);
+  });
+
   test('明确的请求错误不重复整个房间加载流程', () async {
     final site = _PermanentFailureSite();
     await expectLater(

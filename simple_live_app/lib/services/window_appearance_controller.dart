@@ -25,7 +25,8 @@ class WindowAppearanceController extends GetxController {
         isAndroid = isAndroid ?? Platform.isAndroid;
   final bool isWindows;
   final bool isAndroid;
-  String get _materialKey => isAndroid ? 'AndroidWindowMaterial' : 'WindowMaterial';
+  String get _materialKey =>
+      isAndroid ? 'AndroidWindowMaterial' : 'WindowMaterial';
   static const _channel = MethodChannel('simple_live/window');
   static Future<void>? _nativeReady;
   final selected = WindowMaterial.lightAcrylic.obs;
@@ -53,11 +54,7 @@ class WindowAppearanceController extends GetxController {
 
   Future<void> apply({Brightness? brightness, bool force = false}) {
     if (isAndroid) {
-      final previous = effective.value;
       effective.value = selected.value;
-      if (previous != effective.value && Get.context != null) {
-        Get.forceAppUpdate();
-      }
       return Future.value();
     }
     if (!isWindows) return Future.value();
@@ -71,8 +68,11 @@ class WindowAppearanceController extends GetxController {
                     .instance.platformDispatcher.platformBrightness);
     // Serialize native updates. Rapid selections must never leave an older effect last.
     _operation = _operation.then((_) async {
-      final previous = effective.value;
       var material = selected.value;
+      var nativeReady = false;
+      final brightness = _brightness;
+      final dark = brightness == Brightness.dark;
+      final base = dark ? const Color(0xff202226) : AppColors.lightCanvas;
       try {
         final caps = await _channel
             .invokeMapMethod<String, dynamic>('appearanceCapabilities');
@@ -85,12 +85,13 @@ class WindowAppearanceController extends GetxController {
                 windowsBuild.value < 22523)) {
           material = WindowMaterial.acrylic;
         }
-        final key = '${material.name}:${_brightness.name}:${windowsBuild.value}';
+        final key = '${material.name}:${brightness.name}:${windowsBuild.value}';
         // Native decoration can itself send theme notifications; do not feed them back forever.
         // DWM/window restoration can discard the native backdrop without any
         // preference changing. Only those invalidation events bypass this cache.
         if (!force && _appliedKey == key) return;
         await (_nativeReady ??= Window.initialize());
+        nativeReady = true;
         final effect = switch (material) {
           WindowMaterial.lightAcrylic ||
           WindowMaterial.acrylic =>
@@ -99,8 +100,6 @@ class WindowAppearanceController extends GetxController {
           WindowMaterial.micaAlt => WindowEffect.tabbed,
           WindowMaterial.solid => WindowEffect.solid,
         };
-        final dark = _brightness == Brightness.dark;
-        final base = dark ? const Color(0xff202226) : AppColors.lightCanvas;
         await Window.setEffect(
             effect: effect,
             dark: dark,
@@ -112,6 +111,13 @@ class WindowAppearanceController extends GetxController {
         await _channel.invokeMethod('appearanceStyle', {
           'dark': dark,
           'solid': material == WindowMaterial.solid,
+          if (windowsBuild.value >= 22621)
+            'expectedBackdrop': switch (material) {
+              WindowMaterial.lightAcrylic || WindowMaterial.acrylic => 3,
+              WindowMaterial.mica => 2,
+              WindowMaterial.micaAlt => 4,
+              WindowMaterial.solid => 1,
+            },
         });
         effective.value = material;
         _appliedKey = key;
@@ -119,29 +125,42 @@ class WindowAppearanceController extends GetxController {
         _appliedKey = null;
         effective.value = WindowMaterial.solid;
         Log.e('窗口材质不可用，使用纯色：$error', stack);
-      }
-      // Restoring the same native effect must not rebuild the player or routes.
-      if (previous != effective.value && Get.context != null) {
-        Get.forceAppUpdate();
+        if (nativeReady && material != WindowMaterial.solid) {
+          try {
+            await Window.setEffect(
+                effect: WindowEffect.solid, dark: dark, color: base);
+            await _channel.invokeMethod('appearanceStyle', {
+              'dark': dark,
+              'solid': true,
+            });
+          } catch (fallbackError, fallbackStack) {
+            Log.e('窗口原生背景清理失败：$fallbackError', fallbackStack);
+          }
+        }
       }
     });
     return _operation;
   }
 
   Color tint(ThemeData theme) {
-    if ((!isWindows && !isAndroid) || effective.value == WindowMaterial.solid) {
+    if (!isWindows) {
       return theme.scaffoldBackgroundColor;
     }
     final dark = theme.brightness == Brightness.dark;
-    final alpha = switch (effective.value) {
-      WindowMaterial.lightAcrylic => dark ? 35 : 228,
-      WindowMaterial.acrylic => dark ? 125 : 244,
-      WindowMaterial.mica => dark ? 20 : 236,
-      WindowMaterial.micaAlt => dark ? 32 : 232,
-      WindowMaterial.solid => 255,
+    // DWM handles blur. A single translucent fog-blue tint preserves the native
+    // backdrop, including on Windows versions that use the same acrylic for both presets.
+    return switch (effective.value) {
+      WindowMaterial.lightAcrylic =>
+        dark ? const Color(0x3A263747) : const Color(0xD7F8FAFE),
+      WindowMaterial.acrylic =>
+        dark ? const Color(0x872F4256) : const Color(0xEEE3ECF6),
+      WindowMaterial.mica =>
+        dark ? const Color(0x5A30373F) : const Color(0xE8F1F2F4),
+      WindowMaterial.micaAlt =>
+        dark ? const Color(0x913D5070) : const Color(0xF5D4E2FA),
+      WindowMaterial.solid => Color.alphaBlend(theme.scaffoldBackgroundColor,
+          dark ? theme.colorScheme.surface : AppColors.lightCanvas),
     };
-    return (dark ? theme.colorScheme.surface : AppColors.lightCanvas)
-        .withAlpha(alpha);
   }
 
   ThemeData theme(ThemeData base) {
@@ -159,20 +178,20 @@ class WindowAppearanceController extends GetxController {
       navigationRailTheme: base.navigationRailTheme.copyWith(
           backgroundColor: dark
               ? colors.surface.withAlpha(95)
-              : AppColors.lightNavigation.withAlpha(215),
+              : AppColors.lightNavigation.withAlpha(178),
           indicatorColor: dark
               ? colors.primaryContainer.withAlpha(200)
               : AppColors.lightSelected),
       navigationBarTheme: base.navigationBarTheme.copyWith(
           backgroundColor: dark
               ? colors.surface.withAlpha(210)
-              : AppColors.lightNavigation.withAlpha(230),
+              : AppColors.lightNavigation.withAlpha(198),
           surfaceTintColor: Colors.transparent,
           elevation: 0),
       cardTheme: base.cardTheme.copyWith(
           color: dark
-              ? colors.surface.withAlpha(215)
-              : AppColors.lightSurface.withAlpha(238),
+              ? colors.surface.withAlpha(205)
+              : AppColors.lightSurface.withAlpha(204),
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           shape: RoundedRectangleBorder(

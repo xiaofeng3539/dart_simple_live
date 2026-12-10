@@ -39,9 +39,16 @@ class _TestStorage extends LocalStorageService {
 }
 
 class _TestService extends FollowService {
+  bool mobile = false;
+
+  @override
+  bool get isMobilePlatform => mobile;
+
   @override
   // ignore: must_call_super
   void onInit() {}
+
+  void listenForNetworkRecovery() => super.onInit();
 }
 
 class _StubFollowSite extends LiveSite {
@@ -242,6 +249,82 @@ void main() {
       Get.reset();
       await Hive.close();
       await dir.delete(recursive: true);
+    });
+
+    for (final mobile in [false, true]) {
+      test('首次关注刷新重试不完整的抖音响应，持续异常才提示 (mobile=$mobile)', () async {
+        (service as _TestService).mobile = mobile;
+        final toasts = <String>[];
+        service
+          ..onRefreshToast = toasts.add
+          ..compensationBackoffSteps = [Duration.zero];
+        final douyin = _StubFollowSite(id: 'douyin', name: '抖音直播');
+        douyin.handlers['123'] = () async {
+          if (douyin.requestCount == 1) {
+            throw CoreError('抖音房间未返回直播状态', kind: CoreErrorKind.parse);
+          }
+          return const LiveFollowStatus(isLive: false);
+        };
+        Sites.allSites['douyin'] =
+            Site(id: 'douyin', name: '抖音直播', logo: '', liveSite: douyin);
+        Sites.allSites['douyu'] = Site(
+            id: 'douyu',
+            name: '斗鱼直播',
+            logo: '',
+            liveSite: _StubFollowSite(id: 'douyu', name: '斗鱼直播'));
+        await db.addFollow(_user('douyin', '123', status: 2));
+        await db.addFollow(_user('douyu', '456'));
+        await service.refreshManual();
+        expect(toasts, isEmpty);
+        expect(douyin.requestCount, 2);
+        expect(service.notLiveList.any((item) => item.roomId == '123'), isTrue);
+
+        douyin.handlers['123'] = () async =>
+            throw CoreError('抖音房间未返回直播状态', kind: CoreErrorKind.parse);
+        await service.refreshManual();
+        expect(douyin.requestCount, 4);
+        expect(toasts, ['抖音直播数据解析异常，其余平台已更新']);
+        expect(service.notLiveList.any((item) => item.roomId == '123'), isTrue);
+      });
+    }
+
+    test('抖音超时后保留缓存，断网恢复只补查失败房间并更新状态', () async {
+      final network = Get.put(NetworkStatusService());
+      network.handleResultsForTest([ConnectivityResult.none]);
+      (service as _TestService).listenForNetworkRecovery();
+      final toasts = <String>[];
+      service
+        ..onRefreshToast = toasts.add
+        ..compensationBackoffSteps = [Duration.zero];
+      final douyin = _StubFollowSite(id: 'douyin', name: '抖音直播');
+      final douyu = _StubFollowSite(id: 'douyu', name: '斗鱼直播');
+      var offline = true;
+      douyin.handlers['123'] = () async {
+        if (offline) throw TimeoutException('status timeout');
+        return const LiveFollowStatus(isLive: false);
+      };
+      Sites.allSites['douyin'] =
+          Site(id: 'douyin', name: '抖音直播', logo: '', liveSite: douyin);
+      Sites.allSites['douyu'] =
+          Site(id: 'douyu', name: '斗鱼直播', logo: '', liveSite: douyu);
+      await db.addFollow(_user('douyin', '123', status: 2));
+      await db.addFollow(_user('douyin', '234'));
+      await db.addFollow(_user('douyu', '456'));
+      final first = await service.refreshManual();
+      expect(first.hasErrors, isTrue);
+      expect(douyin.roomRequestCounts['123'], 3);
+      expect(service.liveList.any((item) => item.roomId == '123'), isTrue);
+      expect(toasts, ['抖音直播请求超时，其余已更新']);
+
+      final recovered = service.updatedListStream.firstWhere(
+          (_) => service.notLiveList.any((item) => item.roomId == '123'));
+      offline = false;
+      network.handleResultsForTest([ConnectivityResult.wifi]);
+      await recovered.timeout(const Duration(seconds: 4));
+      expect(douyin.roomRequestCounts['123'], 4);
+      expect(douyin.roomRequestCounts['234'], 1);
+      expect(douyu.requestCount, 1);
+      expect(toasts, hasLength(1));
     });
 
     test('手动刷新强制实时请求更新开播/下播状态，并合并重复并发点击', () async {

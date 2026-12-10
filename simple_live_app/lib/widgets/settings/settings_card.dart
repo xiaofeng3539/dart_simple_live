@@ -13,10 +13,10 @@ class SettingsCard extends StatelessWidget {
         theme.scaffoldBackgroundColor == Colors.transparent;
     final radius = material ? BorderRadius.circular(12) : AppStyle.radius8;
     return Material(
-      color: theme.brightness == Brightness.light
-          ? AppColors.lightSurface
-          : material
-              ? theme.colorScheme.surface.withAlpha(205)
+      color: material
+          ? theme.cardTheme.color
+          : theme.brightness == Brightness.light
+              ? AppColors.lightSurface
               : Colors.grey.withAlpha(50),
       shape: RoundedRectangleBorder(
         borderRadius: radius,
