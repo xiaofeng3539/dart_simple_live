@@ -1084,6 +1084,11 @@ class LiveRoomPage extends StatelessWidget {
         onIdentityDetected: (id, name) {
           if (current()) controller.updateSelfIdentity(id, name);
         },
+        onSendReceipt: const {'douyin', 'douyu'}.contains(siteId)
+            ? (text, result) {
+                if (current()) controller.handleDanmakuReceipt(text, result);
+              }
+            : null,
         onSendResult: Platform.isAndroid
             ? (result) {
                 if (!result.sent && result.status != 'closed') {

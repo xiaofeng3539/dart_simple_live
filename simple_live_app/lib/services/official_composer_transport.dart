@@ -38,11 +38,30 @@ class OfficialComposerTransport implements DanmakuSender {
   static const submit = r'''
 // Connecting is not a failed submission. Wait for the actual page, not the
 // Flutter status mirror; no draft edit or click is attempted during this wait.
+const fastReady = window.__simpleLiveWindowsDouyinHost === true &&
+  typeof expectedRoomIds !== 'undefined';
+if (fastReady && !expectedRoomIds.includes(location.pathname.split('/').filter(Boolean)[0])) {
+  return {status:'not_ready',message:'直播间页面仍在切换，本次未提交'};
+}
 const nextTick = () => new Promise(resolve => {
   let settled = false;
   const finish = () => { if (!settled) { settled = true; resolve(); } };
   try { requestAnimationFrame(finish); } catch (_) {}
-  setTimeout(finish, 50);
+  setTimeout(finish, fastReady ? 16 : 50);
+});
+const waitReadySignal = () => new Promise(resolve => {
+  let settled = false;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    window.removeEventListener('simplelive-editor-ready', finish);
+    window.removeEventListener('simplelive-protocol-ready', finish);
+    resolve();
+  };
+  const timer = setTimeout(finish, 40);
+  window.addEventListener('simplelive-editor-ready', finish, {once:true});
+  window.addEventListener('simplelive-protocol-ready', finish, {once:true});
 });
 let editor;
 const deadline=performance.now()+12000;
@@ -56,8 +75,10 @@ for (;;) {
       '平台输入区未就绪，本次未提交，请在搜索网页检查登录或验证';
     return {status:'not_ready',message};
   }
-  await new Promise(resolve=>setTimeout(resolve,100));
+  if (fastReady) await waitReadySignal();
+  else await new Promise(resolve=>setTimeout(resolve,100));
 }
+if (fastReady) window.__simpleLiveSendSession?.addRoomIds?.(confirmationRoomIds);
 const input = editor.composerInput();
 if (!input?.isConnected || input.disabled || input.readOnly) return {status:'login',message:'请在搜索网页中登录当前平台'};
 const readDraft = () => editor.composerDraft ? editor.composerDraft() : (input.value ?? input.textContent ?? '');
@@ -107,7 +128,7 @@ if (domBridge) {
   if (!bridge?.callHandler || await bridge.callHandler(handler,{action:'edit'}) !== true) return {status:'rejected',message:'平台输入失败，本次未发送'};
 }
 await nextTick();
-await nextTick();
+if (!fastReady || (input.isConnected && readDraft() !== text)) await nextTick();
 if (!input.isConnected || readDraft() !== text) return {status:'rejected',message:'平台未接收完整草稿，本次未发送'};
 const button=editor.composerButton();
 if (button?.disabled || button?.getAttribute('aria-disabled')==='true') return {status:'rejected',message:'平台暂不允许发言，请在搜索网页检查限制'};
@@ -128,7 +149,11 @@ if (domBridge) {
           : new MouseEvent(type, {bubbles:true, cancelable:true}));
       } catch (_) {}
     }
-    button.click();
+    // Douyin's official send control can be an SVGElement, which has no click().
+    if (typeof button.click === 'function') button.click();
+    else button.dispatchEvent(new MouseEvent('click', {
+      bubbles:true, cancelable:true, composed:true, view:window
+    }));
     submitted = true;
   } else {
     for (const type of ['keydown', 'keypress', 'keyup']) {

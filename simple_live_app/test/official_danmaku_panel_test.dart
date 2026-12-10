@@ -10,6 +10,7 @@ import 'package:simple_live_app/modules/live_room/official_danmaku_panel.dart';
 import 'package:simple_live_app/modules/live_room/api_danmaku_panel.dart';
 import 'package:simple_live_app/modules/live_room/danmaku_composer.dart';
 import 'package:simple_live_app/services/official_composer_transport.dart';
+import 'package:simple_live_app/services/windows_douyin_danmaku_host.dart';
 import 'package:get/get.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -21,7 +22,11 @@ import 'package:simple_live_core/simple_live_core.dart';
 import 'package:simple_live_app/widgets/danmaku/canvas_danmaku.dart';
 
 class _Room extends LiveRoomController {
-  _Room({String site = 'huya'}) : super(pSite: Sites.allSites[site]!, pRoomId: '1');
+  _Room({String site = 'huya', this.environment})
+      : super(pSite: Sites.allSites[site]!, pRoomId: '1');
+  final Future<WebViewEnvironment?>? environment;
+  @override
+  Future<WebViewEnvironment?>? get officialEditorEnvironment => environment;
   @override
   // ignore: must_call_super
   void onInit() {}
@@ -395,6 +400,7 @@ void main() {
       expect(find.byTooltip('发送弹幕（Enter）'),findsOneWidget);
       expect(find.byTooltip('表情'),findsOneWidget);
       await tester.pumpWidget(const SizedBox());
+      await WindowsDouyinDanmakuHost.instance.resetForTest();
     });
   }
 
@@ -638,7 +644,14 @@ void main() {
 
   for(final site in ['huya','douyin']) {
     testWidgets('$site hidden protocol host cannot intercept common input or resize chat', (tester) async {
-      final room=Get.put<LiveRoomController>(_Room(site:site));addTearDown(Get.reset);
+      final room = Get.put<LiveRoomController>(_Room(
+        site: site,
+        environment: Platform.isWindows && site == 'douyin'
+            ? Future.value(WebViewEnvironment.fromPlatform(
+                platform: _Environment(platform)))
+            : null,
+      ));
+      addTearDown(Get.reset);
       room.detail.value=LiveRoomDetail(roomId:'1',title:'',cover:'',userName:'',userAvatar:'',online:0,status:true,url:'https://example.invalid/1');
       room.firstFrameRendered.value=true;
       var taps=0;
@@ -647,20 +660,27 @@ void main() {
         child:const LiveRoomPage().buildOfficialChatArea(GestureDetector(key:key,
           behavior:HitTestBehavior.opaque,onTap:()=>taps++,child:const SizedBox.expand()))))));
       await _settleIO(tester);
-      final host=platform.views.single;
       final before=tester.getRect(find.byKey(key));
       await tester.tapAt(before.center);
       expect(taps,1);
       await room.openDanmakuComposer();await tester.pumpAndSettle();
-      expect(platform.views.single,same(host));
       expect(tester.getRect(find.byKey(key)),before);
       final field=tester.widget<TextField>(find.descendant(of:find.byType(Dialog),matching:find.byType(TextField)));
       expect(field.focusNode!.hasFocus,isTrue);
-      final hidden=tester.widget<Opacity>(find.ancestor(of:find.byType(OfficialDanmakuPanel),matching:find.byType(Opacity)).first);
-      expect(hidden.opacity,0);
+      if (Platform.isWindows && site == 'douyin') {
+        expect(find.byType(OfficialDanmakuPanel), findsNothing);
+        expect(platform.views, isEmpty);
+        expect(platform.headlessViews, hasLength(1));
+      } else {
+        final host=platform.views.single;
+        expect(platform.views.single,same(host));
+        final hidden=tester.widget<Opacity>(find.ancestor(of:find.byType(OfficialDanmakuPanel),matching:find.byType(Opacity)).first);
+        expect(hidden.opacity,0);
         final nativeInput = tester.element(find.byKey(const ValueKey('official-page-input')));
         expect(Focus.of(nativeInput).canRequestFocus,isFalse);
+      }
       await tester.pumpWidget(const SizedBox());
+      await WindowsDouyinDanmakuHost.instance.resetForTest();
     });
   }
 

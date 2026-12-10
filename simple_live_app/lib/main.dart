@@ -45,6 +45,7 @@ import 'package:simple_live_app/services/playback_route_history.dart';
 import 'package:simple_live_app/services/room_startup_cache.dart';
 import 'package:simple_live_app/services/sync_service.dart';
 import 'package:simple_live_app/services/webdav_auto_sync_service.dart';
+import 'package:simple_live_app/services/windows_douyin_danmaku_host.dart';
 import 'package:simple_live_app/widgets/async_cached_network_image_provider.dart';
 import 'package:simple_live_app/widgets/danmaku/utils/utils.dart';
 import 'package:simple_live_app/widgets/status/app_loadding_widget.dart';
@@ -96,7 +97,21 @@ void main() async {
     if (Get.isRegistered<MobileDeepLinkService>()) {
       unawaited(MobileDeepLinkService.instance.initialize());
     }
+    unawaited(_warmUpPlaybackSignWorkers());
   });
+}
+
+/// 抖音 / 斗鱼进房取详情前必须先签名，签名 worker 的冷启动（常驻 isolate +
+/// 解析 611KB / 50KB JS）正好落在“点开房间 → 取流”的关键路径上，低端机
+/// 单次要 150–500ms。首帧渲染后再预热，既不抢启动 CPU，也能让首个房间命中
+/// 已加载的 QuickJS 运行时（后续调用只剩几十毫秒）。
+Future<void> _warmUpPlaybackSignWorkers() async {
+  if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+  await Future<void>.delayed(const Duration(milliseconds: 1200));
+  await Future.wait<void>([
+    DouyinSignWorker.instance.warmUp(),
+    DouyuSignWorker.instance.warmUp(),
+  ]);
 }
 
 /// 将Hive数据迁移到Application Support
@@ -257,6 +272,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         PlaybackRouteHistory.instance.flushPersistence().catchError((Object _) {}),
         DouyinSignWorker.instance.dispose().catchError((Object _) {}),
         DouyuSignWorker.instance.dispose().catchError((Object _) {}),
+        WindowsDouyinDanmakuHost.instance.dispose().catchError((Object _) {}),
         PlayerPool.instance.clear().catchError((Object _) {}),
       ]).timeout(const Duration(milliseconds: 1500));
     } catch (_) {

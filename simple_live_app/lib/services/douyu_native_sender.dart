@@ -89,6 +89,7 @@ class DouyuNativeSender implements DanmakuSender {
   WebSocket? _gateway, _barrage;
   Timer? _heartbeat;
   String? _fingerprint, _pendingText, _uid, _username;
+  String? _nickname;
   String? _pendingCst;
   final _uncertainTexts = <String>{};
   String _device = '';
@@ -231,7 +232,17 @@ class DouyuNativeSender implements DanmakuSender {
       final servers = values[0]['wss'];
       if (servers is! List || servers.isEmpty)
         throw const FormatException('Missing gateway');
-      _gateway = await _open(servers.first, gateway: true);
+      for (final server in servers.take(2)) {
+        try {
+          _gateway = await _open(server, gateway: true);
+          break;
+        } catch (_) {
+          if (_closed || generation != _generation) rethrow;
+        }
+      }
+      if (_gateway == null) {
+        throw const _DouyuFailure('not_ready', '无法连接斗鱼发言网关，本次未发送');
+      }
       if (_closed || generation != _generation) throw StateError('Closed');
       final time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       _write(_gateway, {
@@ -354,6 +365,9 @@ class DouyuNativeSender implements DanmakuSender {
 
   void _receive(Map<String, String> msg, WebSocket socket, bool gateway) {
     if (_closed || !_sockets.contains(socket)) return;
+    if (msg['type'] == 'comm_chatmsg' && msg['chatmsg'] != null) {
+      msg = DouyuFrames.fields(msg['chatmsg']!);
+    }
     final type = msg['type'];
     if (type == 'error') {
       Log.writeLog(
@@ -363,6 +377,7 @@ class DouyuNativeSender implements DanmakuSender {
     } else if (type == 'loginres' && gateway) {
       _uid = msg['userid'];
       _username = msg['username'];
+      _nickname = msg['nickname'] ?? msg['nn'];
       if (_uid == null || _uid == '0') {
         _fail(const _DouyuFailure('login', '斗鱼登录已失效，请重新登录搜索网页'));
         return;
@@ -424,7 +439,9 @@ class DouyuNativeSender implements DanmakuSender {
     } else if (type == 'keeplive' && gateway) {
       _heartbeatNonce = msg['nonce'];
       _heartbeatRounds = int.tryParse(msg['its'] ?? '');
-    } else if (type == 'chatres' && gateway && msg['res'] != null) {
+    } else if ((type == 'chatres' || type == 'chatmsgres') &&
+        gateway && int.tryParse(msg['res'] ?? '') != null) {
+      if (msg['cst'] != null && msg['cst'] != _pendingCst) return;
       Log.writeLog(
           '[Danmaku] site=douyu source=native responseCode=${int.tryParse(msg['res']!) ?? -1}');
       final ack = _ack;
@@ -434,10 +451,13 @@ class DouyuNativeSender implements DanmakuSender {
         // Unknown transactions close it below, so a late old reply cannot ACK a
         // later send. Unlike the shared receiving stream, no other browser can
         // generate a chatres on this connection.
+        final reason = msg['msg'] ?? msg['reason'] ?? '';
+        final description = reason.isEmpty ? '斗鱼拒绝发言' : reason;
         ack.complete(msg['res'] == '0'
-            ? const DanmakuSendResult('sent', '发送成功')
-            : DanmakuSendResult('rejected',
-                '斗鱼拒绝发言，请检查禁言、冷却或账号验证（${int.tryParse(msg['res']!) ?? -1}）'));
+            ? DanmakuSendResult('sent', '发送成功',
+                userId: _uid, userName: msg['nn'] ?? _nickname,
+                messageId: msg['cid'])
+            : DanmakuSendResult('rejected', '$description（${msg['res']}）'));
       }
     } else if (type == 'chatmsg' &&
         _ack != null &&
@@ -446,7 +466,8 @@ class DouyuNativeSender implements DanmakuSender {
         (msg['cst'] != null
             ? msg['cst'] == _pendingCst
             : !_uncertainTexts.contains(_md5(_pendingText!)))) {
-      _ack!.complete(const DanmakuSendResult('sent', '发送成功'));
+      _ack!.complete(DanmakuSendResult('sent', '发送成功',
+          userId: _uid, userName: msg['nn'] ?? _nickname, messageId: msg['cid']));
       _ack = null;
     }
   }
@@ -477,6 +498,7 @@ class DouyuNativeSender implements DanmakuSender {
     _key = {};
     _uid = null;
     _username = null;
+    _nickname = null;
     _heartbeatNonce = null;
     _heartbeatRounds = null;
     for (final socket in sockets) {
@@ -527,7 +549,7 @@ class DouyuNativeSender implements DanmakuSender {
         _closeSockets(); // No stale gateway ACK may reach the next transaction.
         _uncertainTexts.add(_md5(text));
       }
-      return result.sent ? DanmakuSendResult(result.status,result.message,userId:_uid) : result;
+      return result;
     } on _DouyuFailure catch (error) {
       return DanmakuSendResult(error.status, error.message);
     } catch (_) {

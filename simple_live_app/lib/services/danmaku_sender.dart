@@ -1,6 +1,7 @@
 class DanmakuSendResult {
-  const DanmakuSendResult(this.status, this.message, {this.userId, this.userName});
-  final String? userId, userName;
+  const DanmakuSendResult(this.status, this.message,
+      {this.userId, this.userName, this.messageId});
+  final String? userId, userName, messageId;
   final String status;
   final String message;
   bool get sent => status == 'sent';

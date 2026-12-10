@@ -215,11 +215,11 @@ dart analyze
 
 ## 九、Git 版本管理与安全发布流程
 
-1. **独立功能分支开发**：每次新功能或专项修复必须从当前已验证稳定基线（当前为 `tag27` / `8287604`）切出独立分支（如 `feat/<topic>`、`fix/<topic>`），禁止直接在主分支或历史发布标签上堆叠未验证改动。
-2. **开发前核对基线状态**：开始修改前核对当前分支、工作区 `git status`、`git stash list` 与最近稳定 Tag，确认回退锚点清晰且不误覆盖既有工作。
+1. **源码只提交到 `master`**：只在本地 `master` 创建源码提交，只推送到 GitHub 的 `origin/master`。若 `master` 已在其他 worktree 检出，先用 `git worktree list` 定位，再检查该工作区状态，保护已有改动。
+2. **开发前核对基线状态**：开始修改前核对当前分支、`origin/master`、工作区 `git status`、`git stash list` 与最近稳定 Tag，确认回退锚点清晰且不误覆盖既有工作。
 3. **开发中严格限域**：保持修改仅覆盖任务涉及模块；禁止顺手改动无关目录或切换依赖锁状态。
 4. **提交前全量复核 Diff**：先检查 `git status --short`、`git diff --stat` 及具体 `git diff`，确认无调试临时文件、`key.properties` / 证书 / `.hive` 等敏感或运行产物误入跟踪。
-5. **双端回归后再合并主分支**：所有受影响平台（公共核心变动需同时验证 Windows 与 Android）通过静态检查、自动化测试与编译/实机核查后，才允许合并至主分支，并同步更新 [CHANGELOG.md](CHANGELOG.md)。
+5. **回归通过后再提交**：所有受影响平台（公共核心变动需同时验证 Windows 与 Android）通过静态检查、自动化测试与编译/实机核查后，再提交源码并同步更新 [CHANGELOG.md](CHANGELOG.md)。
 6. **重大稳定版本打 Tag**：双端均完成验收的里程碑版本须创建 Git Tag（如 `tag28` / `v2.x.y`）并记录完整提交 Hash 与验证范围，确保后续可随时精确检出或回滚。
-7. **安全回退优先非破坏手段**：发现严重退化或故障时，已推送提交优先使用 `git revert <commit>` 生成反向提交，或基于稳定 Tag（如 `tag27`、`tag26`、`tag25`）新建修复/恢复分支处理，保留事故排查历史。
+7. **安全回退优先非破坏手段**：发现严重退化或故障时，参考稳定 Tag（如 `tag27`、`tag26`、`tag25`）确认回退范围。已推送提交优先使用 `git revert <commit>` 在 `master` 生成反向提交，保留事故排查历史。
 8. **破坏性 Git 命令红线**：**未经用户明确同意，严禁执行** `git init`、`git reset --hard`、`git clean -fd` / `-fdx`、`git checkout -- .`、`git restore .`、`git push --force`（含 `--force-with-lease`）及删除未合并分支、Tag 或 Stash。

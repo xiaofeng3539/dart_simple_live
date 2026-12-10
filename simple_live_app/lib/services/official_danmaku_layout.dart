@@ -294,6 +294,7 @@ const originallyVisible = element => {
   return element.isConnected && element.getClientRects().length && getComputedStyle(element).opacity !== '0';
 };
 const keepComposerControls = () => {
+  state.sendButton = null;
   if (!state.root || !state.input) return;
   const nextControls = [], nextPaths = [];
   const known = {douyin:'.webcast-chatroom___emoji-icon', huya:'#J_inputEmot', douyu:'.EmotionSwitcher', bilibili:'.emoticons, .emoji-btn, .emoticon'};
@@ -314,6 +315,8 @@ const keepComposerControls = () => {
     emoji = iconControl(candidateSvgs[0]);
   }
   let send = state.root.querySelector(adapter.button) || Array.from(state.root.querySelectorAll('button,[role="button"]')).find(e => /^(发送|发言)$/.test((e.getAttribute('aria-label') || e.textContent).trim()));
+  // Keep unlabelled icons visible, but never click one by inference.
+  state.sendButton = send;
   if (!send && site === 'douyin') {
     const rest = candidateSvgs.filter(e => !emoji || (e !== emoji && !emoji.contains(e)));
     send = iconControl(rest.at(-1));
@@ -540,9 +543,13 @@ const sweep = () => {
       }
     }
   }
+  const wasReady = state.ready;
   state.ready = !!(root && state.input && douyuPainted && window.__simpleLiveSendSession?.isReady?.() !== false && (!adapter.completeControls ||
     ['emoji','send'].every(role => state.controls.some(e => e.getAttribute('data-sl-official-control') === role))));
   if (state.ready) {
+    if (!wasReady && window.__simpleLiveWindowsDouyinHost === true) {
+      window.dispatchEvent(new Event('simplelive-editor-ready'));
+    }
     if (!state.expanded) setExpanded(false);
     const composerHeight = '56px';
     if (document.documentElement.style.getPropertyValue('--sl-official-composer-height') !== composerHeight) {
@@ -569,7 +576,7 @@ const sweep = () => {
     if (modal) report('requires_login');
   }
 };
-const schedule = () => { if (!state.timer) state.timer = setTimeout(sweep, 120); };
+const schedule = () => { if (!state.timer) state.timer = setTimeout(sweep, !state.ready && window.__simpleLiveWindowsDouyinHost === true ? 30 : 120); };
 const observer = new MutationObserver(schedule);
 observer.observe(document.documentElement, {subtree:true, childList:true, attributes:true, attributeFilter:['style','class','aria-hidden']});
 window.addEventListener('simplelive-protocol-ready', schedule);
@@ -658,7 +665,7 @@ document.querySelectorAll('video,audio').forEach(mute);
 window.__simpleLiveOfficialEditor = {setExpanded, focus, inspect,
   composerInput:()=>state.input,
   composerDraft:()=>readDraft(state.input),
-  composerButton:()=>{sweep();return state.controls.find(e=>e.getAttribute('data-sl-official-control')==='send');}};
+  composerButton:()=>{sweep();return state.sendButton;}};
 sweep();
 return inspect();
 ''';

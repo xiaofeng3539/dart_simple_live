@@ -19,7 +19,8 @@ const finish = (attempt, status, message) => {
   pending = null;
   if (status === 'unknown') uncertain.add(attempt.text);
   emit(status,message,{id:attempt.id,...(status === 'sent' ? {text:attempt.text,
-    ...(attempt.userId ? {userId:attempt.userId} : {}),...(attempt.userName ? {userName:attempt.userName} : {})} : {})});
+    ...(attempt.userId ? {userId:attempt.userId} : {}),...(attempt.userName ? {userName:attempt.userName} : {}),
+    ...(attempt.messageId ? {messageId:attempt.messageId} : {})} : {})});
 };
 const begin = text => {
   if (closed) return false;
@@ -33,7 +34,9 @@ const begin = text => {
   }
   const attempt = pending = {id:++nextId,text,submitted:false};
   attempt.timer = setTimeout(() => finish(attempt, 'unknown',
-    '未取得平台确认，请检查登录或发言限制，并先查看聊天，避免重复发送'), 10000);
+    site === 'douyin' && !attempt.submitted
+      ? '未观察到抖音发言请求，请在搜索网页检查登录或发言限制'
+      : '未取得平台确认，请检查登录或发言限制，并先查看聊天，避免重复发送'), 10000);
   emit('sending','正在等待平台确认…',{id:attempt.id});
   return true;
 };
@@ -44,6 +47,7 @@ const close = () => {
   clearInterval(huyaPoll);
 };
 window.__simpleLiveSendSession = {begin,close,
+  addRoomIds: ids => { for (const id of ids || []) { if (id != null && String(id)) rooms.add(String(id)); } },
   getStatus:()=>closed ? 'closed' : !supported ? 'unsupported' : site !== 'huya' || huyaReady ? 'ready' :
     typeof window.TTP?.ready !== 'function' ? 'module' : 'sdk',
   isReady:()=>!closed && supported && (site !== 'huya' || huyaReady)};
@@ -71,24 +75,38 @@ const requestAttempt = (resource, body) => {
 const acknowledge = (attempt, response, httpStatus) => {
   if (pending !== attempt) return;
   if (httpStatus < 200 || httpStatus >= 300) {
+    if (httpStatus === 401) {
+      finish(attempt,'login','抖音要求重新登录（HTTP 401），请在搜索网页登录'); return;
+    }
     finish(attempt,httpStatus >= 500 ? 'unknown' : 'rejected',
       httpStatus >= 500 ? '平台服务异常，发送结果未确认，请先查看聊天' : '平台拒绝发送（HTTP '+httpStatus+'）'); return;
   }
   let data;
-  try { data = typeof response === 'string' ? JSON.parse(response) : response; } catch (_) { return; }
+  try {
+    data = typeof response === 'string' ? JSON.parse(response,(key,value,context) =>
+      /^(msg_id|message_id|id)$/.test(key) && typeof value === 'number' && context?.source
+        ? context.source : value) : response;
+  } catch (_) { return; }
   const code = data?.status_code;
   if (typeof code !== 'number' && typeof code !== 'string') return;
   if (code === 0 || code === '0') {
     // Use only account identity carried by the platform's own chat response.
-    const user=data.data?.user;
-    if(user?.id_str) attempt.userId=String(user.id_str);
+    const chat=data.data;
+    const user=chat?.user;
+    const id=value=>typeof value==='string' && /^[1-9]\d*$/.test(value)
+      ? value : Number.isSafeInteger(value) && value>0 ? String(value) : null;
+    attempt.userId=id(user?.id_str) ?? id(user?.id);
+    attempt.messageId=id(chat?.msg_id_str) ?? id(chat?.msg_id) ??
+      id(chat?.common?.msg_id_str) ?? id(chat?.common?.msg_id) ?? id(chat?.message_id);
     if(typeof user?.nickname==='string') attempt.userName=user.nickname;
     finish(attempt,'sent','平台已确认发送');
   }
   else {
-    const login = [-101,-111,401].includes(Number(code));
-    finish(attempt,login ? 'login' : 'rejected',login ? '登录已失效，请在搜索网页重新登录' :
-      '平台拒绝或屏蔽了弹幕，请检查实名、禁言及发送频率（'+String(code).slice(0,16)+'）');
+    const reason = [data.data?.prompts, data.data?.message, data.status_msg, data.message]
+      .find(message => typeof message === 'string' && message.trim())?.trim().slice(0,160);
+    const login = [-101,-111,401].includes(Number(code)) || /未登录|重新登录|请先登录|登录后|登录失效/.test(reason || '');
+    const detail = reason || (login ? '登录已失效，请在搜索网页重新登录' : '抖音拒绝发送');
+    finish(attempt,login ? 'login' : 'rejected',detail+'（'+String(code).slice(0,16)+'）');
   }
 };
 if (site === 'douyin') {

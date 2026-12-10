@@ -71,6 +71,11 @@ const source = fs.readFileSync(path.join(__dirname, '../lib/services/official_da
       response=site==='bilibili'?{code:0,msg:'被屏蔽'}:{status_code:2,status_msg:'频率限制'};
       await p.evaluate(()=>window.__simpleLiveSendSession.begin('hello')); await post();
       await p.waitForFunction(()=>window.reports.at(-1).status==='rejected');
+      assert.equal(await p.evaluate(()=>reports.at(-1).message),'频率限制（2）');
+      response={status_code:20001,data:{prompts:'请先登录后发言'}};
+      await p.evaluate(()=>window.__simpleLiveSendSession.begin('hello')); await post();
+      await p.waitForFunction(()=>reports.at(-1).status==='login');
+      assert.equal(await p.evaluate(()=>reports.at(-1).message),'请先登录后发言（20001）');
       response=site==='bilibili'?{code:0,msg:''}:{status_code:0};
       await p.evaluate(()=>window.__simpleLiveSendSession.begin('hello')); await post();
       await p.waitForFunction(()=>window.reports.at(-1).status==='sent');

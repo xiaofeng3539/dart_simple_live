@@ -319,11 +319,11 @@ void main() {
     expect(find.byType(OfficialDanmakuPanel), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
 
-    // 2. 聚焦输入框触发提前挂载
+    // 2. 聚焦输入框触发提前挂载（虎牙仍走 OfficialDanmakuPanel 延迟挂载；Windows 抖音使用常驻预热宿主）
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: ApiDanmakuPanel(
-          siteId: 'douyin',
+          siteId: 'huya',
           roomId: '2',
           focusRequest: 0,
           resolveLoginView: () => null,

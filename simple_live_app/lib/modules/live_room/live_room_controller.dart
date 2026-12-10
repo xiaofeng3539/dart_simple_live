@@ -5,6 +5,9 @@ import 'package:simple_live_app/modules/search/search_room_url.dart';
 import 'package:simple_live_app/modules/search/search_controller.dart';
 import 'package:simple_live_app/services/room_emoticons.dart';
 import 'package:simple_live_app/services/self_danmaku_identity.dart';
+import 'package:simple_live_app/services/confirmed_danmaku_echo.dart';
+import 'package:simple_live_app/services/danmaku_sender.dart';
+import 'package:simple_live_app/services/windows_douyin_danmaku_host.dart';
 import 'package:simple_live_app/services/search_danmaku_credentials.dart';
 import 'package:simple_live_app/services/danmaku_throttle.dart';
 import 'package:simple_live_app/services/live_catchup_controller.dart';
@@ -39,6 +42,7 @@ import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/modules/live_room/chat_message_widget_cache.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controller.dart';
+import 'package:simple_live_app/modules/live_room/player/native_property_writer.dart';
 import 'package:simple_live_app/modules/live_room/player/player_profile.dart';
 import 'package:simple_live_app/modules/live_room/player/volume_step.dart';
 import 'package:simple_live_app/modules/settings/danmu_settings_page.dart';
@@ -136,6 +140,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   NetworkClass _networkClass = NetworkClass.wifi;
   @override
   NetworkClass get currentNetworkClass => _networkClass;
+  @override
+  PlayerBufferPhase get initialPlayerProfilePhase =>
+      _initialPlaybackPhaseFor(isRecovery: false);
   StartupTraceSession? _traceSession;
   DateTime? _lastDouyinShadowSwitchAt;
   Timer? _routeSwitchFadeTimer;
@@ -788,6 +795,10 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _safeStartDanmaku(currentDetail.danmakuData);
   }
 
+  @visibleForTesting
+  void onNetworkTransitionForTest(NetworkTransition transition) =>
+      _onNetworkTransition(transition);
+
   void _onNetworkTransition(NetworkTransition transition) {
     if (_roomClosed || roomOffline.value) return;
     if (transition == NetworkTransition.lost) {
@@ -848,6 +859,12 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
             : NetworkClass.wifi;
       }
       _traceSession?.setEnvironment(networkClass: _networkClass.name);
+      PlaybackRouteHistory.instance.clearFailuresForSite(site.id);
+      StreamRouteProber.resetConnections();
+      final live = site.liveSite;
+      if (live is HuyaSite) {
+        live.resetConnections();
+      }
       if (isMobilePlayback && _bufferPhase == PlayerBufferPhase.steady) {
         final rev = _playback.openRevision;
         final req = _playback.generation;
@@ -858,6 +875,48 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
             await _setBufferPhase(PlayerBufferPhase.steady);
           }
         }));
+      }
+      if (isMobilePlayback &&
+          !_pauseBackgroundRecovery &&
+          liveStatus.value &&
+          playUrls.isNotEmpty &&
+          _playback.recovery == null) {
+        _playback.networkSwitchVerifyTimer?.cancel();
+        _playback.networkSwitchVerifyTimer = null;
+        if (player.state.buffering ||
+            (!player.state.playing && !player.state.completed)) {
+          _playback.resetRecoveryBackoff();
+          _recoverPlayback(
+            error: '网络切换重连直播',
+            immediate: true,
+            nativeTerminal: true,
+          );
+        } else {
+          final baselinePos = player.state.position;
+          final verifyReq = _playback.generation;
+          final verifyRev = _playback.openRevision;
+          _playback.networkSwitchVerifyTimer =
+              Timer(const Duration(milliseconds: 2500), () {
+            _playback.networkSwitchVerifyTimer = null;
+            if (!_isCurrentRequest(verifyReq) ||
+                verifyRev != _playback.openRevision ||
+                _pauseBackgroundRecovery ||
+                roomOffline.value ||
+                !liveStatus.value ||
+                _playback.recovery != null ||
+                playUrls.isEmpty) {
+              return;
+            }
+            if (player.state.position <= baselinePos) {
+              _playback.resetRecoveryBackoff();
+              _recoverPlayback(
+                error: '网络切换重连直播',
+                immediate: true,
+                nativeTerminal: true,
+              );
+            }
+          });
+        }
       }
       if (transition == NetworkTransition.switchedToCellular &&
           !isBackground &&
@@ -907,6 +966,33 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   }
 
   final _danmakuFilter = DanmakuFilter();
+  final _confirmedDanmaku = ConfirmedDanmakuEcho();
+  bool get _usesConfirmedEcho =>
+      site.id == Constant.kDouyin || site.id == Constant.kDouyu;
+
+  void handleDanmakuReceipt(String text, DanmakuSendResult? result) {
+    if (_roomClosed || !_usesConfirmedEcho) return;
+    if (result == null) {
+      _confirmedDanmaku.begin(text);
+      return;
+    }
+    if (!result.sent) {
+      _confirmedDanmaku.fail();
+      return;
+    }
+    final message = LiveMessage(
+      type: LiveMessageType.chat,
+      userName: result.userName ?? _selfIdentity.userName ?? '我',
+      userId: SelfDanmakuIdentity.validId(result.userId) ?? _selfIdentity.userId,
+      messageId: result.messageId,
+      message: text,
+      color: LiveMessageColor.white,
+    );
+    if (_confirmedDanmaku.confirm(message)) {
+      _appendChatMessage(message);
+      _scheduleChatScrollToBottom();
+    }
+  }
   bool _backgroundAudioDowngraded = false;
 
   void _scheduleChatScrollToBottom() {
@@ -923,6 +1009,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     List<LiveMessagePart> resolvedParts,
     bool selfMessage,
   })? _filterAndResolveChatMessage(LiveMessage msg) {
+    if (_usesConfirmedEcho && _confirmedDanmaku.isEcho(msg)) return null;
     final settings = AppSettingsController.instance;
     final selfMessage = isSelfMessage(msg);
     final decision = _danmakuFilter.evaluate(
@@ -956,6 +1043,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
             : msg;
 
     final resolvedParts = messageParts(displayMsg);
+    if (_usesConfirmedEcho) _confirmedDanmaku.observeDisplayed(msg);
     return (
       displayMsg: displayMsg,
       resolvedParts: resolvedParts,
@@ -1202,11 +1290,32 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     if (usesCellularQuality && !_strictDouyinQuality) {
       unawaited(_isCellularNetwork());
     }
-    unawaited(initializePlayer().catchError((Object e) {
+    unawaited(initializePlayer().whenComplete(() {
+      if (_isCurrentRoomRequest(request)) {
+        _traceSession?.setEnvironment(usedPlayerPool: usedPooledPlayer);
+      }
+    }).catchError((Object e) {
       Log.d('播放器预热失败：$e');
     }));
     // 只依赖 roomId 的取流请求（B 站清晰度、斗鱼加密串）和房间详情并行发出。
     site.liveSite.prefetchRoom(roomId);
+    if (Platform.isWindows &&
+        !Platform.environment.containsKey('FLUTTER_TEST') &&
+        site.id == Constant.kDouyin) {
+      final prewarmRoomId = roomId;
+      final prewarmUri = officialEditorRoomUri;
+      final prewarmEnv = officialEditorEnvironment;
+      unawaited(Future<void>.microtask(() {
+        if (!_isCurrentRoomRequest(request) || site.id != Constant.kDouyin) {
+          return;
+        }
+        WindowsDouyinDanmakuHost.instance.prewarmRoom(
+          roomUri: prewarmUri,
+          allowedRoomIds: [prewarmRoomId],
+          searchEnvironment: prewarmEnv,
+        );
+      }));
+    }
     playUrls.clear();
     currentLineIndex = -1;
     currentLineInfo.value = "";
@@ -1275,6 +1384,20 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
             followed.value =
                 DBService.instance.getFollowExist("${site.id}_$roomId");
           }
+        }
+        if (Platform.isWindows &&
+            !Platform.environment.containsKey('FLUTTER_TEST')) {
+          final confirmIds = <String>[
+            detail.value!.roomId,
+            if (detail.value!.danmakuData is DouyinDanmakuArgs)
+              (detail.value!.danmakuData as DouyinDanmakuArgs).roomId,
+          ];
+          WindowsDouyinDanmakuHost.instance.prewarmRoom(
+            roomUri: officialEditorRoomUri,
+            allowedRoomIds: [roomId, detail.value!.roomId],
+            confirmationRoomIds: confirmIds,
+            searchEnvironment: officialEditorEnvironment,
+          );
         }
       }
 
@@ -1423,6 +1546,16 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       _cellularNetworkFuture ??= _readCellularNetwork();
 
   Future<bool> _readCellularNetwork() async {
+    if (Get.isRegistered<NetworkStatusService>() &&
+        NetworkStatusService.instance.hasBaseline) {
+      final service = NetworkStatusService.instance;
+      final cellular = service.isCellular.value && !service.isWifi.value;
+      if (_networkClass != NetworkClass.weak) {
+        _networkClass = cellular ? NetworkClass.cellular : NetworkClass.wifi;
+        _traceSession?.setEnvironment(networkClass: _networkClass.name);
+      }
+      return cellular;
+    }
     try {
       final transports = await Connectivity().checkConnectivity()
           .timeout(const Duration(milliseconds: 700));
@@ -1521,8 +1654,16 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       errorMsg.value = '';
       initPlaylist(currentRequest);
       if (shouldProbe) {
+        // 移动端把并发测速让到起播之后：首帧到达前不额外建立 3 条连接，
+        // 避免与主线路抢带宽/射频时隙；主线路若 1.5s 仍未出画才发起救火测速。
         unawaited(_probeStartupBackup(
-            currentRequest, urls, servedQuality, playUrl.headers));
+          currentRequest,
+          urls,
+          servedQuality,
+          playUrl.headers,
+          startDelay:
+              isMobilePlayback ? startupBackupProbeDelay : Duration.zero,
+        ));
       }
     } catch (e) {
       if (!_isCurrentRequest(currentRequest)) return;
@@ -1570,16 +1711,32 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     setPlayer(preserveLastFrame: preserveFrame);
   }
 
-  Future<void> _probeStartupBackup(int request, List<String> urls,
-      String quality, Map<String, String>? headers) async {
+  /// 移动端起播救火测速的启动延迟：先让主线路独占起播窗口。
+  static const Duration startupBackupProbeDelay = Duration(milliseconds: 1500);
+
+  Future<void> _probeStartupBackup(
+    int request,
+    List<String> urls,
+    String quality,
+    Map<String, String>? headers, {
+    Duration startDelay = Duration.zero,
+  }) async {
     final revision = _playback.openRevision;
+    bool current() => _isCurrentRequest(request) &&
+        revision == _playback.openRevision &&
+        currentLineIndex == 0 &&
+        !isBackground &&
+        liveStatus.value &&
+        !hasPlayed.value &&
+        _playback.recovery == null;
+    if (startDelay > Duration.zero) {
+      await Future<void>.delayed(startDelay);
+      // 延迟期间已出画或已切走，则完全放弃本次测速，不产生任何请求。
+      if (!current()) return;
+    }
     final backup = await routeProber.selectFastest(
         site: site.id, quality: quality, urls: urls, headers: headers,
         recordHistory: false);
-    bool current() => _isCurrentRequest(request) &&
-        revision == _playback.openRevision && currentLineIndex == 0 &&
-        !isBackground && liveStatus.value && !hasPlayed.value &&
-        _playback.recovery == null;
     if (backup <= 0 || backup >= urls.length || !current()) return;
     _playback.startupProbeTimer = Timer(const Duration(seconds: 3), () {
       if (current()) changePlayLine(backup);
@@ -1641,23 +1798,21 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         _previousLagSample = null;
         final isHls = PlayerProfile.isHlsUrl(url);
         final initialPhase = _initialPlaybackPhaseFor(isRecovery: keepFrame);
-        await _setBufferPhase(initialPhase, isHls: isHls);
-        if (!isCurrent()) return;
-        final nativePlayer = tryNativePlatform();
-        if (nativePlayer != null) {
-          try {
-            await nativePlayer.setProperty(
-              'demuxer-lavf-o',
-              PlayerProfile.demuxerLavfO(
-                isHls: isHls,
-                fastStart: initialPhase == PlayerBufferPhase.firstFrame,
-              ),
-            );
-          } catch (e) {
-            Log.d('更新解复用参数失败：$e');
-          }
+        final profileKey =
+            '${initialPhase.name}|$isHls|${currentNetworkClass.name}';
+        final alreadyAppliedProfile = isAndroidPlayback &&
+            consumeMatchingInitialBufferProfile(profileKey);
+        if (alreadyAppliedProfile) {
+          _bufferPhase = initialPhase;
+        } else {
+          await _setBufferPhase(
+            initialPhase,
+            isHls: isHls,
+            applyDemuxerOptions: true,
+          );
           if (!isCurrent()) return;
         }
+        _traceSession?.setEnvironment(usedPlayerPool: usedPooledPlayer);
         _openingRoute = (site.id, _routeQuality, mediaUrl);
         _lineWatch..reset()..start();
         _markOpen('提交开流');
@@ -1693,11 +1848,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
             !_observedVideoOutput &&
             !audioOnlyMode.value) {
           _observedVideoOutput = true;
+          // 只用于诊断：surface 挂载先于真实出画，不能拿它判定首帧，
+          // 否则封面会提前淡出、出现黑屏，开播耗时也会被低估。
           unawaited(videoController.waitUntilFirstFrameRendered.then((_) {
             if (!isCurrent()) return;
-            firstFrameRendered.value = true;
-            _traceSession?.mark('firstFrame');
-            Log.d('视频输出就绪 ${videoOutputWatch.elapsedMilliseconds}ms（播放器回调）');
+            Log.d('视频输出挂载 ${videoOutputWatch.elapsedMilliseconds}ms');
           }).catchError((Object error) => Log.d('视频输出计时失败：$error')));
         }
         if (isCurrent()) {
@@ -1746,29 +1901,27 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   Future<void> _setBufferPhase(
     PlayerBufferPhase phase, {
     bool isHls = false,
+    bool applyDemuxerOptions = false,
   }) async {
     try {
       final native = tryNativePlatform();
       if (native == null) return;
       final profile = buildPlayerProfile(phase: phase, isHls: isHls);
-      await native.setProperty('cache-pause-wait', profile.cachePauseWait);
-      await native.setProperty(
-        'cache-pause-initial',
-        profile.cachePauseInitial,
-      );
-      await native.setProperty('cache-secs', '${profile.cacheSecs}');
-      await native.setProperty(
-        'demuxer-max-bytes',
-        '${profile.demuxerMaxBytes}',
-      );
-      await native.setProperty(
-        'demuxer-lavf-probesize',
-        profile.demuxerLavfProbesize,
-      );
-      await native.setProperty(
-        'demuxer-lavf-analyzeduration',
-        profile.demuxerLavfAnalyzeduration,
-      );
+      // 一次锁内批量下发：六个属性逐条 await 会在起播前串行让出六次事件循环。
+      await writeNativeProperties(native, <String, String>{
+        'cache-pause-wait': profile.cachePauseWait,
+        'cache-pause-initial': profile.cachePauseInitial,
+        'cache-secs': '${profile.cacheSecs}',
+        'demuxer-max-bytes': '${profile.demuxerMaxBytes}',
+        'demuxer-lavf-probesize': profile.demuxerLavfProbesize,
+        'demuxer-lavf-analyzeduration': profile.demuxerLavfAnalyzeduration,
+        // 解复用参数只与本次 open 有关，并入同一批，省掉单独一次写入。
+        if (applyDemuxerOptions)
+          'demuxer-lavf-o': PlayerProfile.demuxerLavfO(
+            isHls: isHls,
+            fastStart: phase == PlayerBufferPhase.firstFrame,
+          ),
+      });
       _bufferPhase = phase;
     } catch (error) {
       Log.d('更新缓冲门槛失败：$error');
@@ -2388,7 +2541,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     // 多线路起播无进展时提早试备用线；单线路保留15秒宽限。
     final hasBackup = line + 1 < playUrls.length;
     final adaptive = AppSettingsController.instance.playerBufferMode.value == 0;
-    if (site.id == Constant.kDouyin &&
+    if ((site.id == Constant.kDouyin || isAndroidPlayback) &&
         hasPlayed.value &&
         hasBackup &&
         enableRouteProbe &&
@@ -3348,6 +3501,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       }
       return;
     }
+    if (isAndroidPlayback) {
+      // Android 切房时立刻并行预取新房间详情与清晰度，不阻塞在旧流 stop 之后。
+      RoomStartupCache.instance.prefetch(site.liveSite, roomId);
+    }
+    clearAppliedBufferProfileKey();
     _resetOfficialEditor();
 
     final request = ++_roomRequest;
@@ -3392,6 +3550,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     rxRoomId.value = roomId;
 
     // 清除全部消息
+    _confirmedDanmaku.clear();
     _stopDanmaku();
     _danmakuFilter.resetDeduplication();
     _danmakuThrottle.reset();
@@ -3535,7 +3694,14 @@ ${errorStackTrace ?? ''}''');
       if (_backgroundAudioDowngraded) {
         _backgroundAudioDowngraded = false;
         if (!audioOnlyMode.value) {
-          unawaited(setVideoTrackEnabled(true));
+          final req = _playback.generation;
+          unawaited(_playback.enqueue(() async {
+            if (_isCurrentRequest(req) &&
+                !_backgroundAudioDowngraded &&
+                !audioOnlyMode.value) {
+              await setVideoTrackEnabled(true);
+            }
+          }));
         }
       }
       if (_backgroundDanmakuPaused) {

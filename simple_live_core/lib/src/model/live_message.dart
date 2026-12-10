@@ -23,6 +23,7 @@ class LiveMessage {
   final String userName;
   /// Platform-scoped account identifier, kept as text to preserve 64-bit IDs.
   final String? userId;
+  final String? messageId;
 
   /// 信息
   final String message;
@@ -41,6 +42,7 @@ class LiveMessage {
     required this.type,
     required this.userName,
     this.userId,
+    this.messageId,
     required this.message,
     this.data,
     List<LiveMessagePart>? parts,

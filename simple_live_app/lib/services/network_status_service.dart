@@ -46,6 +46,7 @@ class NetworkStatusService extends GetxService {
   Timer? _debounceTimer;
   List<ConnectivityResult>? _pendingResults;
   bool _hasBaseline = false;
+  bool get hasBaseline => _hasBaseline;
   bool _closed = false;
 
   bool get _isFlutterTest => Platform.environment.containsKey('FLUTTER_TEST');

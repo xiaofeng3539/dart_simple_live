@@ -288,7 +288,7 @@ class VideoState extends State<Video> with WidgetsBindingObserver {
           _pauseDueToPauseUponEnteringBackgroundMode = true;
           widget.controller.player.pause();
         }
-      } else {
+      } else if (!Platform.isAndroid || state == AppLifecycleState.resumed) {
         if (widget.resumeUponEnteringForegroundMode &&
             _pauseDueToPauseUponEnteringBackgroundMode) {
           _pauseDueToPauseUponEnteringBackgroundMode = false;

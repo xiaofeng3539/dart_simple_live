@@ -33,6 +33,8 @@ class AndroidVideoController extends PlatformVideoController {
   /// [Lock] used to synchronize [onLoadHooks], [onUnloadHooks] & [subscription].
   final lock = Lock();
 
+  static bool? _cachedIsEmulator;
+
   bool _disposed = false;
   String? _lastAppliedWid;
   String? _lastAppliedSurfaceSize;
@@ -64,10 +66,16 @@ class AndroidVideoController extends PlatformVideoController {
       final vidValue = widValue == '0' ? 'no' : 'auto';
       if (_lastAppliedWid == widValue &&
           _lastAppliedSurfaceSize == androidSurfaceSizeValue) {
+        if (widValue != '0' &&
+            !waitUntilFirstFrameRenderedCompleter.isCompleted) {
+          waitUntilFirstFrameRenderedCompleter.complete();
+        }
         return;
       }
-      // It is important to re-initialize --vo after --android-surface-size.
-      await setProperty('vo', 'null');
+      if (_lastAppliedWid != null && _lastAppliedWid != '0') {
+        // Re-initialize --vo only when tearing down an existing active surface.
+        await setProperty('vo', 'null');
+      }
       await setProperties(
         {
           // ORDER IS IMPORTANT.
@@ -81,6 +89,11 @@ class AndroidVideoController extends PlatformVideoController {
       );
       _lastAppliedWid = widValue;
       _lastAppliedSurfaceSize = androidSurfaceSizeValue;
+      if (widValue != '0' &&
+          !_disposed &&
+          !waitUntilFirstFrameRenderedCompleter.isCompleted) {
+        waitUntilFirstFrameRenderedCompleter.complete();
+      }
       // Never seek live streams (duration == Duration.zero) or during detach (wid == '0'):
       // seeking live streams stalls playback and can AB-BA deadlock with NativePlayer.lock.
       final isSeekableVod =
@@ -141,10 +154,6 @@ class AndroidVideoController extends PlatformVideoController {
           width.toDouble(),
           height.toDouble(),
         );
-
-        if (!waitUntilFirstFrameRenderedCompleter.isCompleted) {
-          waitUntilFirstFrameRenderedCompleter.complete();
-        }
       }),
     );
   }
@@ -155,9 +164,10 @@ class AndroidVideoController extends PlatformVideoController {
     VideoControllerConfiguration configuration,
   ) async {
     Future<String> getDefaultHwdec() async {
-      // Enforce software rendering in emulators.
+      // Enforce software rendering in emulators (cached once per process).
       bool hw = configuration.enableHardwareAcceleration;
-      final bool isEmulator = await _channel.invokeMethod('Utils.IsEmulator');
+      final bool isEmulator = _cachedIsEmulator ??=
+          (await _channel.invokeMethod<bool>('Utils.IsEmulator')) ?? false;
       if (isEmulator) {
         hw = false;
         debugPrint('media_kit: Emulator detected.');

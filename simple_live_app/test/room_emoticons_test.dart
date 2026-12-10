@@ -4,12 +4,15 @@ import 'package:simple_live_core/simple_live_core.dart';
 import 'package:simple_live_app/services/room_emoticons.dart';
 
 void main() {
-  test('虎牙发送表情使用原生转义码，保留草稿标签和其他平台原文', () async {
+  test('虎牙和斗鱼使用平台表情码，保留未知标签及其他平台原文', () async {
     final room = RoomEmoticons(platform: 'huya', roomId: '1');
     expect(room.encodeForSend('你好[666] /{66 [未知]'), '你好/{66 /{66 [未知]');
     expect(room.available.any((e) => e.text == '[666]'), isTrue);
     room.dispose();
-    final other = RoomEmoticons(platform: 'douyu', roomId: '1');
+    final douyu = RoomEmoticons(platform: 'douyu', roomId: '1');
+    expect(douyu.encodeForSend('你好[666] [未知]'), '你好[emot:dy666] [未知]');
+    douyu.dispose();
+    final other = RoomEmoticons(platform: 'douyin', roomId: '1');
     expect(other.encodeForSend('[666]'), '[666]');
     other.dispose();
   });

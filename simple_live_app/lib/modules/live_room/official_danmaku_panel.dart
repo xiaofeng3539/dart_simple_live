@@ -207,7 +207,8 @@ class _OfficialDanmakuPanelState extends State<OfficialDanmakuPanel> {
     if(status != 'sending' && status != 'busy' && _composerPending?.isCompleted == false) {
       _composerPending!.complete(DanmakuSendResult(status as String,value['message'] as String,
         userId:value['userId'] is String ? value['userId'] as String : null,
-        userName:value['userName'] is String ? value['userName'] as String : null));
+        userName:value['userName'] is String ? value['userName'] as String : null,
+        messageId:value['messageId'] is String ? value['messageId'] as String : null));
     }
   }
 

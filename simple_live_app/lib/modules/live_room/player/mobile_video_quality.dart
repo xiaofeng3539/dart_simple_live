@@ -1,5 +1,7 @@
 import 'package:media_kit/media_kit.dart';
 
+import 'native_property_writer.dart';
+
 /// Shared mobile (Android / iOS) video/audio defaults.
 class MobileVideoQuality {
   static const String androidAudioOutput = 'audiotrack,opensles';
@@ -33,17 +35,24 @@ class MobileVideoQuality {
     'deband': 'no',
   };
 
+  /// Complete mobile baseline for [isAndroid]; a single map so the whole set can
+  /// be written in one pass instead of 15 sequential awaits.
+  static Map<String, String> basePropertiesFor({required bool isAndroid}) {
+    final properties = Map<String, String>.of(
+      isAndroid ? androidBaseProperties : baseProperties,
+    );
+    if (isAndroid) properties['ao'] = androidAudioOutput;
+    return properties;
+  }
+
   /// Applies the shared mobile video/audio baseline to [native].
   static Future<void> applyBaseProperties(
     NativePlayer native, {
     bool isAndroid = false,
   }) async {
-    final properties = isAndroid ? androidBaseProperties : baseProperties;
-    for (final entry in properties.entries) {
-      await native.setProperty(entry.key, entry.value);
-    }
-    if (isAndroid) {
-      await native.setProperty('ao', androidAudioOutput);
-    }
+    await writeNativeProperties(
+      native,
+      basePropertiesFor(isAndroid: isAndroid),
+    );
   }
 }

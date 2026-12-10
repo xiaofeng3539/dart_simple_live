@@ -173,11 +173,15 @@ void main() {
           } else if (msg['type'] == 'chatmessage') {
             if (msg['content'] == 'timeout') continue;
             if (msg['content'] == 'blocked') {
-              socket.add(DouyuFrames.encode({'type': 'chatres', 'res': '308'}));
+              socket.add(DouyuFrames.encode({
+                'type': 'chatres', 'res': '308', 'msg': '发言过于频繁'
+              }));
               continue;
             }
             if (msg['content'] == 'accepted') {
-              socket.add(DouyuFrames.encode({'type': 'chatres', 'res': '0'}));
+              socket.add(DouyuFrames.encode({
+                'type': 'chatmsgres', 'res': '0', 'cst': msg['cst']!, 'cid': '231'
+              }));
               continue;
             }
             // A different user's matching message must not confirm this request.
@@ -255,10 +259,14 @@ void main() {
       expect((await sender.send('third')).sent, isTrue);
       expect(connections, 2);
       expect(sent.where((m) => m['type'] == 'chatmessage').length, 3);
-      expect((await sender.send('accepted')).status, 'sent',
+      final receipt = await sender.send('accepted');
+      expect(receipt.status, 'sent',
           reason:
               'An explicit success reply on our isolated sending connection is a platform ACK');
-      expect((await sender.send('blocked')).status, 'rejected');
+      expect(receipt.messageId, '231');
+      final blocked = await sender.send('blocked');
+      expect(blocked.status, 'rejected');
+      expect(blocked.message, '发言过于频繁（308）');
       expect((await sender.send('timeout')).status, 'unknown');
       await Future<void>.delayed(const Duration(milliseconds: 30));
       expect(sockets.last.readyState, WebSocket.closed,

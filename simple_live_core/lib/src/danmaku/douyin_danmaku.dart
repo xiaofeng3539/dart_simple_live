@@ -208,7 +208,7 @@ class DouyinDanmaku implements LiveDanmaku {
     for (var msg in payloadPackage.messagesList) {
       try {
         if (msg.method == 'WebcastChatMessage') {
-          batch.add(_buildChatMessage(msg.payload));
+          batch.add(_buildChatMessage(msg.payload, envelopeId: msg.msgId.toString()));
         } else if (msg.method == 'WebcastEmojiChatMessage') {
           final emoji = EmoticonParser.douyinEmoji(msg.payload);
           if (emoji != null) batch.add(emoji);
@@ -233,14 +233,16 @@ class DouyinDanmaku implements LiveDanmaku {
     }
   }
 
-  LiveMessage _buildChatMessage(List<int> payload) {
+  LiveMessage _buildChatMessage(List<int> payload, {String? envelopeId}) {
     var chatMessage = ChatMessage.fromBuffer(payload);
+    final id = chatMessage.common.msgId.toString();
     return LiveMessage(
       type: LiveMessageType.chat,
       color: LiveMessageColor.white,
       message: chatMessage.content,
       parts: EmoticonParser.douyin(chatMessage),
       userName: chatMessage.user.nickName,
+      messageId: id != '0' ? id : (envelopeId == '0' ? null : envelopeId),
       userId: chatMessage.user.idStr.isNotEmpty
           ? chatMessage.user.idStr
           : chatMessage.user.id.toString(),

@@ -122,7 +122,9 @@ class PlatformEmoticons {
         final title = entry['title'];
         final url = LiveEmoticon.normalizeUrl(entry['url1'] ?? entry['url']);
         if (url == null) continue;
-        for (final token in ['[$title]', '[emot:dy$title]'])
+        final id = entry['id']?.toString();
+        for (final token in ['[$title]', '[emot:dy$title]',
+          if (id != null && id.isNotEmpty) '[emot:$id]'])
           yield LiveEmoticon(text: token, url: url);
       }
     }

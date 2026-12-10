@@ -8,6 +8,7 @@ import 'package:simple_live_app/services/search_danmaku_credentials.dart';
 import 'package:simple_live_app/services/room_emoticons.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:simple_live_app/services/official_composer_transport.dart';
+import 'package:simple_live_app/services/windows_douyin_danmaku_host.dart';
 import 'official_danmaku_panel.dart';
 import 'danmaku_composer.dart';
 
@@ -32,7 +33,8 @@ class ApiDanmakuPanel extends StatefulWidget {
       this.officialHostReady = true,
       this.lazyOfficialHost = false,
       this.isAndroidHost,
-      this.onSendResult});
+      this.onSendResult,
+      this.onSendReceipt});
   final String siteId, roomId;
   final int focusRequest;
   final SearchLoginView? Function() resolveLoginView;
@@ -50,6 +52,7 @@ class ApiDanmakuPanel extends StatefulWidget {
   final bool lazyOfficialHost;
   final bool? isAndroidHost;
   final ValueChanged<DanmakuSendResult>? onSendResult;
+  final void Function(String, DanmakuSendResult?)? onSendReceipt;
   @override
   State<ApiDanmakuPanel> createState() => _ApiDanmakuPanelState();
 }
@@ -59,6 +62,7 @@ class _ApiDanmakuPanelState extends State<ApiDanmakuPanel> {
   late final SearchDanmakuCredentials credentials;
   late final DanmakuSender sender;
   OfficialComposerTransport? _officialTransport;
+  WindowsDouyinDanmakuSender? _windowsDouyinSender;
   bool _mountOfficialHost = true;
   Timer? _officialHostFallbackTimer;
   final _message = ValueNotifier('使用搜索网页的登录态发送');
@@ -67,6 +71,11 @@ class _ApiDanmakuPanelState extends State<ApiDanmakuPanel> {
   DialogRoute<void>? _floatingRoute;
   bool sending = false;
   bool get _isAndroid => widget.isAndroidHost ?? Platform.isAndroid;
+  bool get _usesWindowsDouyinWarmHost =>
+      !_isAndroid &&
+      Platform.isWindows &&
+      widget.siteId == 'douyin' &&
+      widget.senderFactory == null;
   @override
   void initState() {
     super.initState();
@@ -89,11 +98,27 @@ class _ApiDanmakuPanelState extends State<ApiDanmakuPanel> {
       return value;
     }
 
-    if (widget.senderFactory == null &&
+    if (_usesWindowsDouyinWarmHost) {
+      _windowsDouyinSender = WindowsDouyinDanmakuSender(
+        host: WindowsDouyinDanmakuHost.instance,
+        roomUri: widget.roomUri ?? Uri.https('live.douyin.com', '/${widget.roomId}'),
+        allowedRoomIds: [widget.roomId],
+        confirmationRoomIds: widget.confirmationRoomIds,
+        searchEnvironment: widget.searchEnvironment,
+        onSelfNameDetected: widget.onSelfNameDetected,
+        onIdentityDetected: widget.onIdentityDetected,
+        onConnectionMessage: (value) {
+          if (mounted && !sending && widget.isCurrent?.call() != false) {
+            setState(() => message = value);
+          }
+        },
+      );
+    } else if (widget.senderFactory == null &&
         const {'huya', 'douyin'}.contains(widget.siteId)) {
       _officialTransport = OfficialComposerTransport();
     }
     sender = widget.senderFactory?.call(read) ??
+        _windowsDouyinSender ??
         _officialTransport ??
         switch (widget.siteId) {
           'bilibili' =>
@@ -139,6 +164,10 @@ class _ApiDanmakuPanelState extends State<ApiDanmakuPanel> {
   @override
   void didUpdateWidget(covariant ApiDanmakuPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_windowsDouyinSender != null &&
+        widget.confirmationRoomIds != oldWidget.confirmationRoomIds) {
+      _windowsDouyinSender!.updateConfirmationRoomIds(widget.confirmationRoomIds);
+    }
     if (!widget.lazyOfficialHost &&
         !_mountOfficialHost &&
         (!widget.deferOfficialHost || widget.officialHostReady)) {
@@ -180,8 +209,10 @@ class _ApiDanmakuPanelState extends State<ApiDanmakuPanel> {
       sending = true;
       message = '正在等待平台确认…';
     });
+    var wireText = text;
     try {
-      final wireText = widget.emoticons?.call()?.encodeForSend(text) ?? text;
+      wireText = widget.emoticons?.call()?.encodeForSend(text) ?? text;
+      widget.onSendReceipt?.call(wireText, null);
       final result = await sender.send(wireText);
       if (!mounted || widget.isCurrent?.call() == false) return false;
       setState(() => message = result.message);
@@ -190,6 +221,7 @@ class _ApiDanmakuPanelState extends State<ApiDanmakuPanel> {
         widget.onIdentityDetected?.call(result.userId, result.userName);
       }
       if (result.status == 'login') widget.onIdentityDetected?.call(null, null);
+      widget.onSendReceipt?.call(wireText, result);
       if (result.sent) widget.onMessageSent?.call(text);
       return result.sent;
     } catch (_) {
@@ -198,6 +230,9 @@ class _ApiDanmakuPanelState extends State<ApiDanmakuPanel> {
       if (mounted) {
         setState(() => message = fallback.message);
         widget.onSendResult?.call(fallback);
+        if (widget.isCurrent?.call() != false) {
+          widget.onSendReceipt?.call(wireText, fallback);
+        }
       }
       return false;
     } finally {

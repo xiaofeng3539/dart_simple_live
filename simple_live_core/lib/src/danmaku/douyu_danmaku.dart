@@ -94,6 +94,7 @@ class DouyuDanmaku implements LiveDanmaku {
               type: LiveMessageType.chat,
               userName: jsonData["nn"].toString(),
               userId: jsonData['uid']?.toString(),
+              messageId: jsonData['cid']?.toString(),
               message: jsonData["txt"].toString(),
               emoticonKey: (int.tryParse('${jsonData["gag"]}') ?? 0) > 0
                   ? '[gag:${jsonData["gag"]}]'

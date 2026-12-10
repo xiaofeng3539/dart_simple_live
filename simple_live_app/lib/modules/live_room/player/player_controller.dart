@@ -23,6 +23,7 @@ import 'package:simple_live_app/app/constant.dart';
 import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/modules/live_room/player/mobile_video_quality.dart';
+import 'package:simple_live_app/modules/live_room/player/native_property_writer.dart';
 import 'package:simple_live_app/modules/live_room/player/player_pool.dart';
 import 'package:simple_live_app/modules/live_room/player/player_profile.dart';
 import 'package:simple_live_app/modules/live_room/player/windows_video_quality.dart';
@@ -51,9 +52,7 @@ mixin PlayerMixin {
   bool get isAudioOnlyForWakelock => false;
   bool _wakelockHeld = false;
   bool get isWindowsPlayback => Platform.isWindows;
-  @visibleForTesting
   bool get isAndroidPlayback => Platform.isAndroid;
-  @visibleForTesting
   bool get isIosPlayback => Platform.isIOS;
   bool get isMobilePlayback => isAndroidPlayback || isIosPlayback;
   double get windowsDisplayHz => 0;
@@ -167,6 +166,23 @@ mixin PlayerMixin {
       }
       rethrow;
     }
+  }
+
+  @protected
+  PlayerBufferPhase get initialPlayerProfilePhase => PlayerBufferPhase.startup;
+
+  String? _appliedBufferProfileKey;
+
+  @protected
+  bool consumeMatchingInitialBufferProfile(String key) {
+    if (_appliedBufferProfileKey != key) return false;
+    _appliedBufferProfileKey = null;
+    return true;
+  }
+
+  @protected
+  void clearAppliedBufferProfileKey() {
+    _appliedBufferProfileKey = null;
   }
 
   PlayerProfile buildPlayerProfile({
@@ -363,6 +379,13 @@ mixin PlayerMixin {
     var pp = player.platform as NativePlayer;
     final settings = AppSettingsController.instance;
     final poolEntry = _ownedPoolEntry;
+    if (poolEntry?.pendingReset != null) {
+      final resetOk =
+          await poolEntry!.pendingReset!.catchError((Object _) => false);
+      if (!resetOk) {
+        markPoolEntryTainted();
+      }
+    }
     final alreadyConfigured = poolEntry?.configured ?? false;
     if (!alreadyConfigured) {
       if (isWindowsPlayback) {
@@ -407,9 +430,14 @@ mixin PlayerMixin {
       }
     }
     // 直播使用有上限的内存缓存。cache-secs 是预读上限，不是起播等待时间。
-    final profile = buildPlayerProfile(phase: PlayerBufferPhase.startup);
-    for (final entry in profile.toMpvProperties().entries) {
-      await pp.setProperty(entry.key, entry.value);
+    final targetPhase =
+        isAndroidPlayback ? initialPlayerProfilePhase : PlayerBufferPhase.startup;
+    final profile = buildPlayerProfile(phase: targetPhase);
+    // 批量写入：12 个属性逐条 await 会在起播前阻塞十几轮事件循环。
+    await writeNativeProperties(pp, profile.toMpvProperties());
+    if (isAndroidPlayback) {
+      _appliedBufferProfileKey =
+          '${targetPhase.name}|${profile.isHls}|${profile.networkClass.name}';
     }
     if (poolEntry != null) {
       poolEntry.configured = true;
@@ -1529,8 +1557,11 @@ class PlayerController extends BaseController
     initSystem();
     initStream();
     initNativeRefresh();
-    //设置音量
-    player.setVolume(AppSettingsController.instance.playerVolume.value);
+    //设置音量（Android 保持默认 100.0 时跳过冗余 FFI 调用）
+    final targetVolume = AppSettingsController.instance.playerVolume.value;
+    if (!isAndroidPlayback || (player.state.volume - targetVolume).abs() > 0.01) {
+      player.setVolume(targetVolume);
+    }
     super.onInit();
   }
 
@@ -1837,7 +1868,16 @@ class PlayerController extends BaseController
     hideSeekTipTimer?.cancel();
     // 先解绑事件，避免等待窗口/系统恢复时迟到的错误触发恢复或唤醒锁。
     disposeStream();
-    if (hasInitializedPlayer) {
+    final poolEntry = _ownedPoolEntry;
+    _ownedPoolEntry = null;
+    Future<void>? earlyPoolRelease;
+    if (poolEntry != null && _usePlayerPool && !_poolEntryTainted) {
+      // Android 池化实例立即归还并在系统恢复前启动单次 stop+reset，消除双重 stop 与快速切房打穿窗口。
+      earlyPoolRelease = PlayerPool.instance.release(
+        poolEntry,
+        allowPool: true,
+      );
+    } else if (hasInitializedPlayer) {
       try {
         unawaited(player.stop().catchError((Object _) {}));
       } catch (_) {}
@@ -1854,9 +1894,9 @@ class PlayerController extends BaseController
     } finally {
       // 窗口或系统插件恢复失败，也必须释放或归还原生解码与输出资源。
       try {
-        final poolEntry = _ownedPoolEntry;
-        _ownedPoolEntry = null;
-        if (poolEntry != null) {
+        if (earlyPoolRelease != null) {
+          await earlyPoolRelease;
+        } else if (poolEntry != null) {
           await PlayerPool.instance.release(
             poolEntry,
             allowPool: _usePlayerPool && !_poolEntryTainted,

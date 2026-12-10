@@ -29,6 +29,7 @@ class PlaybackSession {
   Timer? steadyBufferTimer;
   Timer? shadowSwitchTimer;
   Timer? retryBackoffTimer;
+  Timer? networkSwitchVerifyTimer;
   Duration? rebufferBurstStart;
   int rebufferBurstCount = 0;
   final rebufferWatch = Stopwatch();
@@ -47,6 +48,8 @@ class PlaybackSession {
     retryExhausted = false;
     retryBackoffTimer?.cancel();
     retryBackoffTimer = null;
+    networkSwitchVerifyTimer?.cancel();
+    networkSwitchVerifyTimer = null;
   }
 
   int advance() {
@@ -79,6 +82,8 @@ class PlaybackSession {
     shadowSwitchTimer = null;
     retryBackoffTimer?.cancel();
     retryBackoffTimer = null;
+    networkSwitchVerifyTimer?.cancel();
+    networkSwitchVerifyTimer = null;
     rebufferBurstStart = null;
     rebufferBurstCount = 0;
     rebufferWatch

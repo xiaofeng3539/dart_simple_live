@@ -5,6 +5,7 @@ import 'model/room_category_name.dart';
 import 'dart:math';
 
 import 'package:simple_live_core/simple_live_core.dart';
+import 'package:simple_live_core/src/common/adaptive_http2_adapter.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
 import 'package:simple_live_core/src/common/core_error.dart';
 import 'package:crypto/crypto.dart';
@@ -38,6 +39,13 @@ class HuyaSite implements LiveSite {
         ..dio.options.sendTimeout = const Duration(seconds: 6)
         ..dio.options.receiveTimeout = const Duration(seconds: 6);
   final Map<String, Future<String>> _tokenRequests = {};
+
+  /// 网络切换或重连时重置独立的 WUP HTTP 连接池，避免复用旧网卡半开连接。
+  void resetConnections() {
+    final previous = tupClient.dio.httpClientAdapter;
+    tupClient.dio.httpClientAdapter = createTunedIoAdapter();
+    previous.close(force: true);
+  }
 
   String? playUserAgent;
   @override

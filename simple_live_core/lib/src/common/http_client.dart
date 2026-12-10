@@ -552,6 +552,8 @@ class HttpClient {
     Map<String, dynamic>? header,
     bool formUrlEncoded = false,
     CancelToken? cancel,
+    Duration? receiveTimeout,
+    Duration? sendTimeout,
   }) async {
     try {
       queryParameters ??= {};
@@ -566,6 +568,8 @@ class HttpClient {
           headers: header,
           contentType:
               formUrlEncoded ? Headers.formUrlEncodedContentType : null,
+          receiveTimeout: receiveTimeout,
+          sendTimeout: sendTimeout,
         ),
         cancelToken: cancel,
       );

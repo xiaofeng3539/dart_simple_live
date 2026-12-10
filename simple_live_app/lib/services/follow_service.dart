@@ -23,6 +23,7 @@ import 'package:simple_live_app/services/live_notification_service.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_app/services/network_status_service.dart';
 import 'package:simple_live_app/services/room_startup_cache.dart';
+import 'package:simple_live_app/services/stream_route_prober.dart';
 import 'package:simple_live_core/simple_live_core.dart';
 import 'package:simple_live_core/src/common/http_client.dart' as core_http;
 
@@ -311,6 +312,11 @@ class FollowService extends GetxService with WidgetsBindingObserver {
             transition == NetworkTransition.switchedToWifi ||
             transition == NetworkTransition.switchedToCellular) {
           core_http.HttpClient.instance.resetConnections();
+          final huya = Sites.allSites[Constant.kHuya]?.liveSite;
+          if (huya is HuyaSite) {
+            huya.resetConnections();
+          }
+          StreamRouteProber.resetConnections();
           Log.i('网络环境变化（${transition.name}），已重置底层连接池');
         }
       });
@@ -647,6 +653,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
       core_http.HttpClient.instance.warmupConnections([
         Uri.parse('https://live.douyin.com/'),
         Uri.parse('https://mp.huya.com/cache.php?m=Live&do=profileRoom&roomid=0'),
+        Uri.parse('https://wup.huya.com/'),
         Uri.parse('https://www.douyu.com/'),
         Uri.parse('https://api.live.bilibili.com/'),
       ]),

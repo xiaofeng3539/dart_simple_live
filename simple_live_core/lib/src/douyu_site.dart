@@ -31,6 +31,10 @@ class DouyuSite implements LiveSite {
   @override
   String name = "斗鱼直播";
 
+  Duration cdnPrimaryGrace = const Duration(milliseconds: 400);
+  Duration cdnFastReturnGrace = const Duration(milliseconds: 1200);
+  Duration playUrlTimeout = const Duration(seconds: 5);
+
   @override
   LiveDanmaku getDanmaku() => DouyuDanmaku();
 
@@ -155,18 +159,64 @@ class DouyuSite implements LiveSite {
   }) async {
     var args = detail.data.toString();
     var data = quality.data as DouyuPlayData;
+    final cdns = data.cdns;
+    if (cdns.isEmpty) {
+      return LivePlayUrl(urls: const []);
+    }
 
-    final resolved = await Future.wait(
-      data.cdns.map((item) async {
+    final resolved = List<String>.filled(cdns.length, '');
+    final distinctUrls = <String>{};
+    final settled = Completer<void>();
+    var remaining = cdns.length;
+    var primarySettled = false;
+    Timer? primaryTimer;
+    Timer? fastReturnTimer;
+
+    void finish() {
+      primaryTimer?.cancel();
+      fastReturnTimer?.cancel();
+      if (!settled.isCompleted) {
+        settled.complete();
+      }
+    }
+
+    void checkEarlyComplete() {
+      if (settled.isCompleted) return;
+      if (remaining <= 0) {
+        finish();
+        return;
+      }
+      if (distinctUrls.length >= 2 &&
+          (primarySettled || !(primaryTimer?.isActive ?? false))) {
+        finish();
+      }
+    }
+
+    for (var i = 0; i < cdns.length; i++) {
+      final index = i;
+      unawaited(() async {
         try {
-          return await getPlayUrl(detail.roomId, args, data.rate, item);
+          final url = await getPlayUrl(detail.roomId, args, data.rate, cdns[index]);
+          resolved[index] = url;
+          if (url.isNotEmpty) {
+            distinctUrls.add(url);
+            primaryTimer ??= Timer(cdnPrimaryGrace, checkEarlyComplete);
+            fastReturnTimer ??= Timer(cdnFastReturnGrace, finish);
+          }
         } catch (e) {
           // 单条线路失败时继续读取其他线路。
           CoreLog.error(e);
-          return '';
+        } finally {
+          if (index == 0) {
+            primarySettled = true;
+          }
+          remaining--;
+          checkEarlyComplete();
         }
-      }),
-    );
+      }());
+    }
+
+    await settled.future;
     final urls = resolved.where((url) => url.isNotEmpty).toSet().toList();
     return LivePlayUrl(urls: urls);
   }
@@ -199,6 +249,8 @@ class DouyuSite implements LiveSite {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 Edg/114.0.1823.43",
       },
       formUrlEncoded: true,
+      receiveTimeout: playUrlTimeout,
+      sendTimeout: playUrlTimeout,
     );
 
     var data = result["data"];
@@ -353,9 +405,15 @@ class DouyuSite implements LiveSite {
     final realRoomId = roomInfo['room_id']?.toString() ?? roomId;
     final h5RoomRequest = _takeH5Room(realRoomId);
     final jsEncRequest = _takeHomeH5Enc(realRoomId);
-    // 若 h5 请求先抛错，加密串请求的失败不应变成未捕获异常。
+    // 若 h5 请求先抛错，加密串请求的失败不应变成未捕获异常；
+    // h5Room 仅提供开播时长与分类兜底，失败或超时不得阻塞房间起播。
     jsEncRequest.catchError((Object _) => '');
-    Map h5RoomInfo = await h5RoomRequest;
+    Map h5RoomInfo = const {};
+    try {
+      h5RoomInfo = await h5RoomRequest.timeout(const Duration(seconds: 3));
+    } catch (e) {
+      CoreLog.d('斗鱼 H5 辅助信息读取失败，跳过开播时长：$e');
+    }
     String? showTime = h5RoomInfo["data"]?["show_time"]?.toString();
     var jsEncResult = await jsEncRequest;
     dynamic signing;

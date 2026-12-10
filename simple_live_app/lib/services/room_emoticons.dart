@@ -26,7 +26,8 @@ class RoomEmoticons extends ChangeNotifier {
     for (final image in images) {
       if (image.text.isNotEmpty && image.text.length <= 200 && LiveEmoticon.normalizeUrl(image.url) != null) {
         _entries[image.text] = image;
-        if (_platform == 'huya' && image.text.startsWith('/{')) {
+        if ((_platform == 'huya' && image.text.startsWith('/{')) ||
+            (_platform == 'douyu' && image.text.startsWith('[emot:'))) {
           _sendTokens[image.url] = image.text;
         }
       }
@@ -57,10 +58,10 @@ class RoomEmoticons extends ChangeNotifier {
     _remember(emoticonSeeds(platform));
   }
 
-  /// Display aliases are useful in chat/pickers, but Huya's wire format is /{code.
+  /// Use the platform's wire token for known display aliases.
   /// Convert only known catalog entries; never rewrite unknown text or the draft.
   String encodeForSend(String text) {
-    if (_platform != 'huya') return text;
+    if (_sendTokens.isEmpty) return text;
     return _catalog.split(text).map((part) => part.emoticon == null
         ? part.text
         : _sendTokens[part.emoticon!.url] ?? part.text).join();

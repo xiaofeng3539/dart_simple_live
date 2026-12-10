@@ -38,6 +38,13 @@ class StreamRouteProber {
     return created;
   }
 
+  /// 网络切换或重连时清理测速共享连接池，避免复用旧网卡半开套接字。
+  static void resetConnections() {
+    final previous = _sharedHttpClient;
+    _sharedHttpClient = null;
+    previous?.close(force: true);
+  }
+
   final Duration timeout;
   final int maxCandidates;
   final RouteProbeRequest _probeRequest;
