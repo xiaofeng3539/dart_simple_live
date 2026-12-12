@@ -67,8 +67,12 @@ class FollowUserController extends BasePageController<FollowUser> {
   }
 
   @override
-  Future refreshData() async {
-    await FollowService.instance.refreshManual();
+  Future<void> refreshData() => _refreshData(initial: false);
+
+  Future<void> refreshInitialData() => _refreshData(initial: true);
+
+  Future<void> _refreshData({required bool initial}) async {
+    await FollowService.instance.refreshManual(initial: initial);
     updateTagList();
     await loadData();
   }

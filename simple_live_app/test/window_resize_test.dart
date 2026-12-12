@@ -57,8 +57,6 @@ class _Page extends LiveRoomPage {
   @override
   Widget buildUserProfile(BuildContext context) => const SizedBox(height: 60);
   @override
-  Widget buildBottomActions(BuildContext context) => const SizedBox(height: 48);
-  @override
   Widget buildMediaPlayer() {
     videoBuilds++;
     return CustomPaint(

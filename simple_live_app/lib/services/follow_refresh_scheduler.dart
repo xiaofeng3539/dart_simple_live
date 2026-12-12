@@ -15,24 +15,35 @@ class FollowStatusSnapshotEntry {
   final String? showTime;
   final int? heat;
   final String? categoryName;
+  final DateTime? observedAt;
 
   const FollowStatusSnapshotEntry({
     required this.status,
     this.showTime,
     this.heat,
     this.categoryName,
+    this.observedAt,
   });
 }
 
 String encodeFollowStatusSnapshot(
   List<FollowUser> users, {
   required DateTime now,
+  Map<String, DateTime>? douyinObservations,
 }) {
   final items = <String, Map<String, dynamic>>{};
   for (final user in users) {
     final status = user.liveStatus.value;
     if (status != 1 && status != 2) continue;
     final entry = <String, dynamic>{'s': status};
+    if (user.siteId == Constant.kDouyin && douyinObservations != null) {
+      final observedAt = douyinObservations[user.id];
+      if (observedAt == null ||
+          now.difference(observedAt) > kFollowStatusSnapshotTtl) {
+        continue;
+      }
+      entry['at'] = observedAt.millisecondsSinceEpoch;
+    }
     if (status == 2) {
       final startTime = user.liveStartTime?.trim();
       if (startTime != null && startTime.isNotEmpty) {
@@ -75,8 +86,9 @@ Map<String, FollowStatusSnapshotEntry> decodeFollowStatusSnapshot(
   if (decoded is! Map) return const {};
   final updatedAt = int.tryParse('${decoded['updatedAt'] ?? ''}');
   if (updatedAt == null || updatedAt <= 0) return const {};
-  final ageMs = now.millisecondsSinceEpoch - updatedAt;
-  if (ageMs > ttl.inMilliseconds) return const {};
+  final nowMs = now.millisecondsSinceEpoch;
+  final oldest = nowMs - ttl.inMilliseconds;
+  if (updatedAt < oldest) return const {};
   final rawItems = decoded['items'];
   if (rawItems is! Map) return const {};
 
@@ -87,11 +99,18 @@ Map<String, FollowStatusSnapshotEntry> decodeFollowStatusSnapshot(
     if (key.isEmpty || value is! Map) continue;
     final status = int.tryParse('${value['s'] ?? ''}');
     if (status != 1 && status != 2) continue;
+    final observedAt = int.tryParse('${value['at'] ?? updatedAt}');
+    final validObservation =
+        observedAt != null && observedAt >= oldest && observedAt <= nowMs;
+    if (value.containsKey('at') && !validObservation) continue;
     final showTime = value['t']?.toString().trim();
     final heat = int.tryParse('${value['h'] ?? ''}');
     final category = value['c']?.toString().trim();
     result[key] = FollowStatusSnapshotEntry(
       status: status!,
+      observedAt: validObservation
+          ? DateTime.fromMillisecondsSinceEpoch(observedAt)
+          : null,
       showTime: showTime != null && showTime.isNotEmpty ? showTime : null,
       heat: heat != null && heat > 0 ? heat : null,
       categoryName: category != null && category.isNotEmpty ? category : null,
@@ -217,7 +236,6 @@ class DouyinRateLimitGuard {
         return false;
       }
     }
-    if (error is TimeoutException) return true;
     final text = error.toString().toLowerCase();
     return text.contains('444') ||
         text.contains('429') ||

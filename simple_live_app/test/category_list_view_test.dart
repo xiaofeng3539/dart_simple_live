@@ -1,12 +1,16 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
+import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
+import 'package:simple_live_app/modules/category/category_controller.dart';
 import 'package:simple_live_app/modules/category/category_list_controller.dart';
 import 'package:simple_live_app/modules/category/category_list_view.dart';
+import 'package:simple_live_app/modules/category/category_page.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/widgets/net_image.dart';
 import 'package:simple_live_core/simple_live_core.dart';
@@ -16,6 +20,26 @@ class _CategoryController extends CategoryListController {
 
   @override
   Future<void> refreshData() async {}
+}
+
+class _CategorySettings extends AppSettingsController {
+  @override
+  // ignore: must_call_super
+  void onInit() {}
+}
+
+class _DragCategoryController extends CategoryListController {
+  _DragCategoryController(super.site);
+
+  int loads = 0;
+
+  @override
+  Future<List<AppLiveCategory>> getData(int page, int pageSize) async {
+    loads++;
+    return [
+      for (var i = 0; i < 6; i++) _category('group$i', '${site.name} $i', 15),
+    ];
+  }
 }
 
 class _RefreshController extends CategoryListController {
@@ -41,6 +65,69 @@ AppLiveCategory _category(String id, String name, int count) => AppLiveCategory(
     );
 
 void main() {
+  testWidgets('Windows 鼠标拖动分类页随手移动、吸附和回弹，纵向拖动独立', (tester) async {
+    addTearDown(Get.reset);
+    Get.put<AppSettingsController>(_CategorySettings())
+        .siteSort
+        .assignAll(['douyin', 'huya']);
+    final lists = [
+      for (final site in Sites.supportSites)
+        Get.put<CategoryListController>(
+          _DragCategoryController(site),
+          tag: site.id,
+        ) as _DragCategoryController,
+    ];
+    final controller = Get.put(CategoryController());
+    await tester.pumpWidget(GetMaterialApp(
+      theme: ThemeData(platform: TargetPlatform.windows),
+      home: const CategoryPage(),
+    ));
+    await tester.pumpAndSettle();
+    expect(controller.tabController.index, 0);
+    expect(lists.first.loads, 1);
+    expect(lists.last.loads, 0);
+
+    Future<TestGesture> startHorizontalDrag() async {
+      final gesture = await tester.startGesture(
+        const Offset(720, 300),
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.moveBy(const Offset(-32, 0));
+      await tester.pump();
+      return gesture;
+    }
+
+    final shortDrag = await startHorizontalDrag();
+    await shortDrag.moveBy(const Offset(-90, 0));
+    await tester.pump();
+    expect(controller.tabController.offset, greaterThan(0));
+    await tester.pump(const Duration(milliseconds: 350));
+    await shortDrag.up();
+    await tester.pumpAndSettle();
+    expect(controller.tabController.index, 0);
+    expect(controller.tabController.offset, 0);
+
+    final longDrag = await startHorizontalDrag();
+    await longDrag.moveBy(const Offset(-520, 0));
+    await tester.pump();
+    expect(controller.tabController.offset, isNot(0));
+    await longDrag.up();
+    await tester.pumpAndSettle();
+    expect(controller.tabController.index, 1);
+    expect(lists.last.loads, 1);
+
+    await tester.dragFrom(const Offset(200, 510), const Offset(0, -280),
+        kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(lists.last.scrollController.offset, greaterThan(0));
+    expect(controller.tabController.index, 1);
+    await tester.tap(find.text(Sites.supportSites.first.name));
+    await tester.pumpAndSettle();
+    expect(controller.tabController.index, 0);
+    expect(lists.map((list) => list.loads), [1, 1]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   for (final brightness in Brightness.values) {
     testWidgets('分类图标随宽度放大，展开和跳转保持原行为（$brightness）', (tester) async {
       tester.view.devicePixelRatio = 2;

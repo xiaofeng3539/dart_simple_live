@@ -184,12 +184,6 @@ class LocalStorageService extends GetxService {
   /// 主播开播提醒通知
   static const String kLiveNotificationEnable = "LiveNotificationEnable";
 
-  /// WebDAV 自动同步开关
-  static const String kWebDAVAutoSync = "WebDAVAutoSync";
-
-  /// WebDAV 仅在 Wi-Fi 下自动同步
-  static const String kWebDAVWifiOnly = "WebDAVWifiOnly";
-
   /// WebDAV 离线待补传标记
   static const String kWebDAVPendingUpload = "WebDAVPendingUpload";
 

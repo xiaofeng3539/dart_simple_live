@@ -133,10 +133,6 @@ class AppSettingsController extends GetxController {
     liveNotificationEnable.value = LocalStorageService.instance
         .getValue(LocalStorageService.kLiveNotificationEnable, false);
 
-    webDavAutoSync.value = LocalStorageService.instance
-        .getValue(LocalStorageService.kWebDAVAutoSync, false);
-    webDavWifiOnly.value = LocalStorageService.instance
-        .getValue(LocalStorageService.kWebDAVWifiOnly, false);
 
     windowsSuperResolution.value = LocalStorageService.instance
         .getValue(LocalStorageService.kWindowsSuperResolution, true);
@@ -434,20 +430,6 @@ class AppSettingsController extends GetxController {
     liveNotificationEnable.value = e;
     LocalStorageService.instance
         .setValue(LocalStorageService.kLiveNotificationEnable, e);
-  }
-
-  var webDavAutoSync = false.obs;
-  void setWebDavAutoSync(bool e) {
-    webDavAutoSync.value = e;
-    LocalStorageService.instance
-        .setValue(LocalStorageService.kWebDAVAutoSync, e);
-  }
-
-  var webDavWifiOnly = false.obs;
-  void setWebDavWifiOnly(bool e) {
-    webDavWifiOnly.value = e;
-    LocalStorageService.instance
-        .setValue(LocalStorageService.kWebDAVWifiOnly, e);
   }
 
   var autoRotateFullScreen = false.obs;

@@ -209,7 +209,12 @@ void main() {
       expect(info.type, 'android');
 
       final pushRes = await request.syncFollow(client, [
-        {'id': 'bilibili_1', 'roomId': '1', 'siteId': 'bilibili', 'userName': 'A'},
+        {
+          'id': 'bilibili_1',
+          'roomId': '1',
+          'siteId': 'bilibili',
+          'userName': 'A'
+        },
       ]);
       expect(pushRes['added'], 1);
       expect(pushRes['total'], 1);
@@ -233,14 +238,12 @@ void main() {
         'uri': 'https://dav.jianguoyun.com/dav/',
         'user': 'user@example.com',
         'password': 'secret',
-        'autoSync': true,
       });
       final pulledWebDav = await request.fetchWebDavAccount(client);
       expect(pulledWebDav, {
         'uri': 'https://dav.jianguoyun.com/dav/',
         'user': 'user@example.com',
         'password': 'secret',
-        'autoSync': true,
       });
     });
 
@@ -331,7 +334,6 @@ void main() {
         'uri': 'https://dav.jianguoyun.com/dav/',
         'user': 'alice@example.com',
         'password': 'app-password',
-        'autoSync': true,
       });
       expect(pushResp['status'], isTrue);
       expect(pushResp['updated'], isTrue);
@@ -341,16 +343,16 @@ void main() {
         'uri': 'https://dav.jianguoyun.com/dav/',
         'user': 'alice@example.com',
         'password': 'app-password',
-        'autoSync': true,
       });
-      expect(settings.webDavAutoSync.value, isTrue);
       expect(
         storage.getValue(LocalStorageService.kWebDAVPassword, ''),
         'app-password',
       );
     });
 
-    test('SyncDeviceController.syncAll 与 pullAll 一次性同步全部数据（含 WebDAV），并对旧版对端降级兼容', () async {
+    test(
+        'SyncDeviceController.syncAll 与 pullAll 一次性同步全部数据（含 WebDAV），并对旧版对端降级兼容',
+        () async {
       final remote = <String, dynamic>{
         'follows': <Map<String, dynamic>>[],
         'tags': <Map<String, dynamic>>[],
@@ -378,7 +380,8 @@ void main() {
           final body = jsonDecode(await utf8.decoder.bind(req).join()) as List;
           remote['follows'] =
               body.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-          await sendJson(200, {'status': true, 'added': body.length, 'updated': 0});
+          await sendJson(
+              200, {'status': true, 'added': body.length, 'updated': 0});
           return;
         }
         if (method == 'GET' && path == '/sync/follow') {
@@ -495,7 +498,6 @@ void main() {
         uri: 'https://dav.jianguoyun.com/dav/',
         user: 'pc@example.com',
         password: 'pc-password',
-        autoSync: true,
       ));
 
       await deviceController.syncAll();
@@ -510,7 +512,6 @@ void main() {
         'uri': 'https://dav.jianguoyun.com/dav/',
         'user': 'pc@example.com',
         'password': 'pc-password',
-        'autoSync': true,
       });
 
       // 对端不支持 /sync/account/webdav 时一键发送不整体报错
@@ -530,7 +531,6 @@ void main() {
       await storage.setValue(LocalStorageService.kWebDAVUri, '');
       await storage.setValue(LocalStorageService.kWebDAVUser, '');
       await storage.setValue(LocalStorageService.kWebDAVPassword, '');
-      settings.setWebDavAutoSync(false);
 
       await deviceController.pullAll();
       expect(deviceController.lastSyncError.value, isFalse);
@@ -544,7 +544,6 @@ void main() {
       expect(restoredWebDav?.uri, 'https://dav.jianguoyun.com/dav/');
       expect(restoredWebDav?.user, 'pc@example.com');
       expect(restoredWebDav?.password, 'pc-password');
-      expect(restoredWebDav?.autoSync, isTrue);
     });
 
     testWidgets('局域网设备同步页只显示整合后的发送和拉取入口', (tester) async {

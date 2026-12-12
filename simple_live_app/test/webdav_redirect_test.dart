@@ -117,6 +117,48 @@ void main() {
     expect(seen['/dav/simple_live_app/object.zip']!.first,
         contains('uri="/dav/simple_live_app/object.zip"'));
   });
+
+  test('认证过的目录探测和 PUT 均使用包含 WebDAV 前缀的 Digest URI', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final writes = <List<int>>[];
+    final paths = <String>[];
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      final path = request.uri.path;
+      final authorization = request.headers.value('authorization');
+      final response = request.response;
+      if (authorization?.contains('uri="$path"') != true) {
+        response.statusCode = 401;
+        response.headers.set('www-authenticate',
+            'Digest realm="fixture", nonce="nonce", qop="auth"');
+      } else {
+        paths.add('${request.method} $path');
+        switch (request.method) {
+          case 'PROPFIND':
+            response.statusCode = 207;
+            response.write('<d:multistatus xmlns:d="DAV:"/>');
+          case 'GET':
+            response.statusCode = 404;
+          case 'MKCOL':
+            response.statusCode = 405;
+          case 'PUT':
+            writes
+                .add(await request.fold<List<int>>([], (a, b) => a..addAll(b)));
+            response.statusCode = 204;
+        }
+      }
+      await response.close();
+    });
+    final client =
+        DAVClient('http://127.0.0.1:${server.port}/dav/', 'test', 'test');
+    addTearDown(() => client.client.c.close(force: true));
+    expect(await client.pingCompleter.future, isTrue);
+    await client.backup(bytes);
+    expect(paths,
+        containsAll(['PROPFIND /dav/', 'PUT /dav/simple_live_app/backup.zip']));
+    expect(fixture.rows(Uint8List.fromList(writes.single), fixture.follows),
+        fixture.rows(bytes, fixture.follows));
+  });
   test('repeated stale Digest challenges are bounded', () async {
     dav.client.c.options.headers.clear();
     dav.client.auth = const webdav.Auth(user: 'alice', pwd: 'password');

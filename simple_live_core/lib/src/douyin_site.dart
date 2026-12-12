@@ -32,13 +32,9 @@ class DouyinDetailTrace {
 }
 
 class DouyinSite implements LiveSite {
-  DouyinSite({
-    this.strictQuality = false,
-    this.confirmIncompleteFollowStatus = false,
-  });
+  DouyinSite({this.strictQuality = false});
 
   final bool strictQuality;
-  final bool confirmIncompleteFollowStatus;
 
   Duration apiDetailBudget = const Duration(seconds: 6);
   Duration htmlHedgeDelay = const Duration(milliseconds: 1800);
@@ -1002,7 +998,10 @@ class DouyinSite implements LiveSite {
             final state = data['state'];
             final store = state is Map ? state['roomStore'] : null;
             final info = store is Map ? store['roomInfo'] : null;
-            if (info is Map && info['room'] is Map) {
+            if (info is Map &&
+                info['room'] is Map &&
+                (!statusOnly ||
+                    _confirmedFollowStatus(info['room'] as Map) != null)) {
               if (!statusOnly) _resolveWebStreamData(info, chunks);
               return state as Map;
             }
@@ -1130,9 +1129,9 @@ class DouyinSite implements LiveSite {
       }
     }
     final uri = _buildWebEnterUri(webRid);
-    Future<LiveFollowStatus> read() async {
+    Future<Map> read() async {
       if (cancel.isCancelled) throw cancel.cancelError!;
-      final data = await _loadWebEnterData(
+      return _loadWebEnterData(
         await DouyinSign.getAbogusUrlAsync(uri.toString(), kDefaultUserAgent),
         {
           ...await getRequestHeaders(),
@@ -1141,23 +1140,11 @@ class DouyinSite implements LiveSite {
         cancel: cancel,
         allowRetry: true,
       );
-      // _loadWebEnterData validates the envelope and first room object.
-      final room = (data['data'] as List).first as Map;
-      final status = int.tryParse(room['status']?.toString() ?? '');
-      if (status == null) {
-        throw CoreError('抖音房间未返回直播状态', kind: CoreErrorKind.parse);
-      }
-      return _buildFollowStatusFromRoom(
-        webRid: webRid,
-        isLive: status == 2,
-        room: room,
-        webPartition: douyinWebPartition(room, data),
-        context: data,
-      );
     }
 
+    Map data;
     try {
-      return await read();
+      data = await read();
     } catch (error) {
       final isEmptyData =
           error is FormatException ||
@@ -1178,8 +1165,20 @@ class DouyinSite implements LiveSite {
         CoreLog.error(refreshError);
       }
       if (cancel.isCancelled) rethrow;
-      return read();
+      data = await read();
     }
+    final room = (data['data'] as List).first as Map;
+    final isLive = _confirmedFollowStatus(room);
+    if (isLive == null) {
+      throw CoreError('抖音房间未返回可确认的直播状态', kind: CoreErrorKind.parse);
+    }
+    return _buildFollowStatusFromRoom(
+      webRid: webRid,
+      isLive: isLive,
+      room: room,
+      webPartition: douyinWebPartition(room, data),
+      context: data,
+    );
   }
 
   /// 通过webRid获取直播间Web信息
@@ -1266,7 +1265,7 @@ class DouyinSite implements LiveSite {
 
   /// 通过roomId获取直播间信息
   /// - [roomId] 直播间ID
-  Future<Map> _getRoomDataByRoomId(String roomId) async {
+  Future<Map> _getRoomDataByRoomId(String roomId, {CancelToken? cancel}) async {
     var result = await HttpClient.instance.getJson(
       'https://webcast.amemv.com/webcast/room/reflow/info/',
       queryParameters: {
@@ -1278,6 +1277,7 @@ class DouyinSite implements LiveSite {
         "app_id": 6383,
       },
       header: await getRequestHeaders(),
+      cancel: cancel,
     );
     return result;
   }
@@ -1824,12 +1824,17 @@ class DouyinSite implements LiveSite {
 
   @override
   Future<LiveFollowStatus> getFollowStatus({required String roomId}) =>
-      confirmIncompleteFollowStatus
-          ? _followRequests.run(
-              jsonEncode([cookie, roomId]), () => _readFollowStatus(roomId))
-          : _readFollowStatus(roomId);
+      _followRequests.run(
+          jsonEncode([cookie, roomId]), () => _readFollowStatus(roomId));
 
   final _followRequests = InFlightRequests<LiveFollowStatus>();
+
+  static bool? _confirmedFollowStatus(Map room) =>
+      switch (int.tryParse(room['status']?.toString().trim() ?? '')) {
+        2 => true,
+        4 => false,
+        _ => null,
+      };
 
   Future<LiveFollowStatus> _confirmFollowStatusOnPage(
     String webRid,
@@ -1843,13 +1848,13 @@ class DouyinSite implements LiveSite {
     );
     final info = state['roomStore']['roomInfo'] as Map;
     final room = info['room'] as Map;
-    final status = int.tryParse(room['status']?.toString() ?? '');
-    if (status == null) {
+    final isLive = _confirmedFollowStatus(room);
+    if (isLive == null) {
       throw CoreError('抖音房间页未返回开播状态', kind: CoreErrorKind.parse);
     }
     return _buildFollowStatusFromRoom(
       webRid: webRid,
-      isLive: status == 2,
+      isLive: isLive,
       room: room,
       webPartition: douyinWebPartition(room, info),
       context: info,
@@ -1862,7 +1867,14 @@ class DouyinSite implements LiveSite {
     }
     var webRid = roomId;
     if (roomId.length > 16) {
-      final reflow = await _getRoomDataByRoomId(roomId);
+      final cancel = CancelToken();
+      final Map reflow;
+      try {
+        reflow = await _getRoomDataByRoomId(roomId, cancel: cancel)
+            .timeout(const Duration(seconds: 2));
+      } finally {
+        cancel.cancel('douyin_follow_reflow_finished');
+      }
       final context = reflow['data'];
       if (context is! Map || context['room'] is! Map) {
         throw CoreError('抖音房间未返回数据', kind: CoreErrorKind.parse);
@@ -1871,18 +1883,20 @@ class DouyinSite implements LiveSite {
       final owner = room['owner'];
       final resolved = owner is Map ? owner['web_rid']?.toString().trim() : null;
       if (resolved != null && resolved.isNotEmpty) webRid = resolved;
-      final status = int.tryParse(room['status']?.toString() ?? '');
-      if (status == null) {
-        throw CoreError('抖音房间未返回直播状态', kind: CoreErrorKind.parse);
-      }
-      if (status != 4) {
+      // Reflow may describe an earlier broadcast. A finished or incomplete
+      // historical room cannot establish the anchor's current status.
+      if (_confirmedFollowStatus(room) == true) {
         return _buildFollowStatusFromRoom(
           webRid: webRid,
-          isLive: status == 2,
+          isLive: true,
           room: room,
           webPartition: douyinWebPartition(room, context),
           context: context,
         );
+      }
+      if (webRid == roomId) {
+        throw CoreError('抖音房间未返回可确认的直播状态或网页房间号',
+            kind: CoreErrorKind.parse);
       }
     }
 
@@ -1895,31 +1909,22 @@ class DouyinSite implements LiveSite {
         ),
       );
     } on CoreError catch (error, stack) {
-      final confirmWithPage =
-          confirmIncompleteFollowStatus && error.kind == CoreErrorKind.parse;
+      final confirmWithPage = error.kind == CoreErrorKind.parse;
       if (error.kind != CoreErrorKind.connection &&
           error.kind != CoreErrorKind.timeout &&
           !confirmWithPage) rethrow;
       apiCancel.cancel('douyin_follow_api_aborted');
       final cancel = CancelToken();
       try {
-        if (confirmWithPage) {
-          return await _confirmFollowStatusOnPage(webRid, cancel)
-              .timeout(htmlDetailBudget);
-        }
-        final detail = await _getRoomDetailByWebRidHtml(
-          webRid, reuseSession: true, cancel: cancel,
-        ).timeout(htmlDetailBudget);
-        return _followStatusFromDetail(detail);
+        return await _confirmFollowStatusOnPage(webRid, cancel)
+            .timeout(htmlDetailBudget);
       } on TimeoutException catch (timeout, timeoutStack) {
         if (confirmWithPage) Error.throwWithStackTrace(timeout, timeoutStack);
         Error.throwWithStackTrace(error, stack);
       } on CoreError catch (pageError, pageStack) {
-        if (confirmWithPage && pageError.kind != CoreErrorKind.parse) {
+        if (pageError.kind != CoreErrorKind.parse) {
           Error.throwWithStackTrace(pageError, pageStack);
         }
-        Error.throwWithStackTrace(error, stack);
-      } catch (_) {
         Error.throwWithStackTrace(error, stack);
       } finally {
         cancel.cancel('douyin_follow_page_finished');

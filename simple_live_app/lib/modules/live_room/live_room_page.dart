@@ -469,6 +469,8 @@ class LiveRoomPage extends StatelessWidget {
 
   Widget buildUserProfile(BuildContext context) {
     final palette = ChatPanelPalette.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final followWidth = MediaQuery.textScalerOf(context).scale(12) * 3 + 36;
     return Container(
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
@@ -494,16 +496,11 @@ class LiveRoomPage extends StatelessWidget {
                 border: Border.all(color: Theme.of(context).dividerColor),
                 borderRadius: AppStyle.radius24,
               ),
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onSecondaryTapUp: (details) =>
-                    showAvatarFollowMenu(context, details.globalPosition),
-                child: NetImage(
-                  controller.detail.value?.userAvatar ?? "",
-                  width: 48,
-                  height: 48,
-                  borderRadius: 24,
-                ),
+              child: NetImage(
+                controller.detail.value?.userAvatar ?? "",
+                width: 48,
+                height: 48,
+                borderRadius: 24,
               ),
             ),
             AppStyle.hGap12,
@@ -524,11 +521,15 @@ class LiveRoomPage extends StatelessWidget {
                         width: 20,
                       ),
                       AppStyle.hGap4,
-                      Text(
-                        controller.site.name,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: palette.systemNotice,
+                      Flexible(
+                        child: Text(
+                          controller.site.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: palette.systemNotice,
+                          ),
                         ),
                       ),
                     ],
@@ -536,7 +537,11 @@ class LiveRoomPage extends StatelessWidget {
                 ],
               ),
             ),
-            AppStyle.hGap12,
+            if (controller.detail.value != null) ...[
+              AppStyle.hGap8,
+              _buildFollowButton(colors, followWidth),
+            ],
+            AppStyle.hGap8,
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -560,113 +565,61 @@ class LiveRoomPage extends StatelessWidget {
     );
   }
 
-  Future<void> showAvatarFollowMenu(BuildContext context, Offset position) async {
+  Widget _buildFollowButton(ColorScheme colors, double width) {
     final room = controller;
-    final roomId = room.roomId;
-    final site = room.site;
-    final detail = room.detail.value;
-    if (detail == null || room.isClosed) {
-      return;
-    }
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
-    final wasFollowed = room.followed.value;
-    final selected = await showMenu<String>(
-      context: context,
-      position: RelativeRect.fromRect(
-        overlay.globalToLocal(position) & Size.zero,
-        Offset.zero & overlay.size,
-      ),
-      items: [
-        PopupMenuItem(
-          value: 'follow',
-          enabled: !wasFollowed,
-          child: wasFollowed
-              ? GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onDoubleTap: () => Navigator.of(context).pop('unfollow'),
-                  child: const SizedBox(
-                    width: double.infinity,
-                    height: kMinInteractiveDimension,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text('已关注'),
-                    ),
+    final identity = (room.site.id, room.roomId, room.detail.value?.roomId);
+    bool isCurrentRoom() =>
+        identity == (room.site.id, room.roomId, room.detail.value?.roomId);
+    final followed = room.followed.value;
+    final pending = room.followMutationPending;
+    final foreground =
+        followed ? colors.onSurfaceVariant : colors.onPrimaryContainer;
+    const shape = StadiumBorder();
+    return Material(
+      key: ValueKey((identity, followed)),
+      color:
+          followed ? colors.surfaceContainerHighest : colors.primaryContainer,
+      shape: shape,
+      child: Semantics(
+        button: true,
+        enabled: !pending,
+        hint: followed ? '双击取消关注' : null,
+        child: InkWell(
+          customBorder: shape,
+          onTap: pending || followed
+              ? null
+              : () {
+                  if (isCurrentRoom()) room.followUser();
+                },
+          onDoubleTap: pending || !followed
+              ? null
+              : () {
+                  if (isCurrentRoom()) room.removeFollowUser();
+                },
+          child: SizedBox(
+            height: 38,
+            width: width,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  followed ? Icons.check : Icons.add,
+                  size: 15,
+                  color: foreground,
+                ),
+                AppStyle.hGap4,
+                Text(
+                  followed ? '已关注' : '关注',
+                  style: TextStyle(
+                    color: foreground,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
                   ),
-                )
-              : const Text('关注'),
-        ),
-      ],
-    );
-    // 菜单等待期间切房/刷新后，不把旧头像的操作应用到新房间。
-    if (selected == null || room.isClosed || room.roomId != roomId ||
-        room.site != site || !identical(room.detail.value, detail)) {
-      return;
-    }
-    if (selected == 'unfollow' && room.followed.value) {
-      room.removeFollowUser();
-      return;
-    }
-    if (selected != 'follow' || room.followed.value) return;
-    room.followUser();
-    if (room.followed.value) {
-      SmartDialog.showToast('关注成功', displayTime: const Duration(seconds: 2));
-    }
-  }
-  Widget buildBottomActions(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        border: Border(
-          top: BorderSide(
-            color: Theme.of(context).dividerColor,
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-      padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
-      child: Row(
-        children: [
-          Expanded(
-            child: Obx(
-              () => controller.followed.value
-                  ? TextButton.icon(
-                      style: TextButton.styleFrom(
-                        textStyle: const TextStyle(fontSize: 14),
-                      ),
-                      onPressed: controller.removeFollowUser,
-                      icon: const Icon(Remix.heart_fill),
-                      label: const Text("取消关注"),
-                    )
-                  : TextButton.icon(
-                      style: TextButton.styleFrom(
-                        textStyle: const TextStyle(fontSize: 14),
-                      ),
-                      onPressed: controller.followUser,
-                      icon: const Icon(Remix.heart_line),
-                      label: const Text("关注"),
-                    ),
-            ),
-          ),
-          Expanded(
-            child: TextButton.icon(
-              style: TextButton.styleFrom(
-                textStyle: const TextStyle(fontSize: 14),
-              ),
-              onPressed: controller.refreshRoom,
-              icon: const Icon(Remix.refresh_line),
-              label: const Text("刷新"),
-            ),
-          ),
-          Expanded(
-            child: TextButton.icon(
-              style: TextButton.styleFrom(
-                textStyle: const TextStyle(fontSize: 14),
-              ),
-              onPressed: controller.share,
-              icon: const Icon(Remix.share_line),
-              label: const Text("分享"),
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -1375,19 +1328,6 @@ class LiveRoomPage extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Obx(() => ListTile(
-              leading: Icon(controller.followed.value ? Remix.heart_fill : Remix.heart_line),
-              title: Text(controller.followed.value ? '取消关注' : '关注主播'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () {
-                Get.back();
-                if (controller.followed.value) {
-                  controller.removeFollowUser();
-                } else {
-                  controller.followUser();
-                }
-              },
-            )),
             ListTile(
               leading: const Icon(Icons.refresh),
               title: const Text("刷新"),

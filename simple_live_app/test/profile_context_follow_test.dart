@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,32 +18,31 @@ import 'package:simple_live_core/simple_live_core.dart';
 class _DB extends DBService {
   final added = <FollowUser>[];
   final deleted = <String>[];
+  final saved = <String>{};
+  Completer<void>? addGate;
+
+  @override
+  bool getFollowExist(String id) => saved.contains(id);
+
   @override
   Future<void> deleteFollow(String id) async {
     deleted.add(id);
+    saved.remove(id);
   }
+
   @override
   // ignore: must_call_super
   void onInit() {}
   @override
   Future<void> addFollow(FollowUser follow) async {
     added.add(follow);
+    await addGate?.future;
+    saved.add(follow.id);
   }
 }
 
 class _Room extends LiveRoomController {
   _Room() : super(pSite: Sites.allSites['douyin']!, pRoomId: '123');
-  int removals = 0;
-  bool realRemoval = false;
-  @override
-  void removeFollowUser() {
-    removals++;
-    if (realRemoval) {
-      super.removeFollowUser();
-      return;
-    }
-    followed.value = false;
-  }
   @override
   // ignore: must_call_super
   void onInit() {}
@@ -106,55 +107,63 @@ void main() {
     expect(db.added, isEmpty);
   });
 
-  testWidgets('已关注菜单单击无效，双击才请求取消关注', (tester) async {
-    room.followed.value = true;
-    await mount(tester, 390);
-    await tester.tap(find.byType(NetImage),
-        kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('已关注'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(room.removals, 0);
-    expect(room.followed.value, isTrue);
-    await doubleTap(tester, tester.getCenter(find.text('已关注')));
-    expect(room.removals, 1);
-    expect(room.followed.value, isFalse);
-    expect(find.text('已关注'), findsNothing);
-  });
-
-  testWidgets('已关注菜单期间换房不误取消新房间', (tester) async {
-    room.followed.value = true;
-    await mount(tester, 390);
-    await tester.tap(find.byType(NetImage),
-        kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
-    await tester.pumpAndSettle();
-    room.rxRoomId.value = '456';
-    await doubleTap(tester, tester.getCenter(find.text('已关注')));
-    expect(room.removals, 0);
-  });
-
-  testWidgets('双击已关注保留确认框，取消不删除，确定后删除关注', (tester) async {
-    room.realRemoval = true;
-    room.followed.value = true;
-    await mount(tester, 390);
-    Future<void> openConfirmation() async {
+  for (final (width, kind) in [
+    (300.0, PointerDeviceKind.touch),
+    (390.0, PointerDeviceKind.mouse),
+  ]) {
+    testWidgets('关注位于热度左侧，单击关注、双击取消（$kind）', (tester) async {
+      await mount(tester, width);
+      final profile = find.byKey(const ValueKey('profile'));
+      final follow = find.descendant(of: profile, matching: find.text('关注'));
+      final followed = find.descendant(of: profile, matching: find.text('已关注'));
+      expect(tester.getCenter(find.text('耀言')).dx,
+          lessThan(tester.getCenter(follow).dx));
+      expect(tester.getCenter(follow).dx,
+          lessThan(tester.getCenter(find.text('237')).dx));
       await tester.tap(find.byType(NetImage),
           kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
       await tester.pumpAndSettle();
-      await doubleTap(tester, tester.getCenter(find.text('已关注')));
-      expect(find.text('确定要取消关注该用户吗？'), findsOneWidget);
-    }
-    await openConfirmation();
-    expect(db.deleted, isEmpty);
-    await tester.tap(find.text('取消'));
+      expect(find.byType(PopupMenuItem<String>), findsNothing);
+      expect(db.added, isEmpty);
+
+      db.addGate = Completer<void>();
+      await tester.tap(follow, kind: kind);
+      await tester.pump();
+      expect(db.added.single.id, 'douyin_123');
+      expect(room.followed.value, isFalse);
+      await tester.tap(follow, kind: kind);
+      expect(db.added, hasLength(1));
+      db.addGate!.complete();
+      await tester.pumpAndSettle();
+      expect(followed, findsOneWidget);
+      expect(db.saved, {'douyin_123'});
+
+      await tester.tap(followed, kind: kind);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(db.deleted, isEmpty);
+      await doubleTap(tester, tester.getCenter(followed), kind: kind);
+      expect(db.deleted, ['douyin_123']);
+      expect(db.saved, isEmpty);
+      expect(follow, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('双击的两次点击不能跨房间，资料未就绪时无按钮', (tester) async {
+    db.saved.addAll(['douyin_123', 'douyin_456']);
+    room.followed.value = true;
+    await mount(tester, 390);
+    final button = find.text('已关注');
+    await tester.tap(button, kind: PointerDeviceKind.mouse);
+    room.rxRoomId.value = '456';
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tap(button, kind: PointerDeviceKind.mouse);
     await tester.pumpAndSettle();
-    expect(room.followed.value, isTrue);
     expect(db.deleted, isEmpty);
-    await openConfirmation();
-    await tester.tap(find.text('确定'));
-    await tester.pumpAndSettle();
-    expect(room.followed.value, isFalse);
-    expect(db.deleted, ['douyin_123']);
+    room.detail.value = null;
+    await tester.pump();
+    expect(button, findsNothing);
+    expect(find.text('关注'), findsNothing);
   });
 
   testWidgets('双击Q才关注并提示，超时、其他键和长按不触发', (tester) async {
@@ -234,77 +243,5 @@ void main() {
     room.detail.value = null;
     room.followByDoubleQ();
     expect(db.added, isEmpty);
-  });
-
-  for (final width in [300.0, 390.0]) {
-    testWidgets('右键头像只打开菜单，点击关注后写入并提示，宽度$width', (tester) async {
-      await mount(tester, width);
-      await tester.tap(find.byType(NetImage),
-          kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
-      await tester.pumpAndSettle();
-      expect(db.added, isEmpty);
-      expect(find.text('关注'), findsOneWidget);
-      await tester.tap(find.text('关注'));
-      await tester.pumpAndSettle();
-      expect(db.added, hasLength(1));
-      expect(db.added.single.id, 'douyin_123');
-      expect(db.added.single.userName, '耀言');
-      expect(room.followed.value, isTrue);
-      expect(find.text('关注成功'), findsOneWidget);
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
-      expect(find.text('关注成功'), findsNothing);
-      await tester.tap(find.byType(NetImage),
-          kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
-      await tester.pumpAndSettle();
-      expect(find.text('已关注'), findsOneWidget);
-      await tester.tap(find.text('已关注'));
-      await tester.pumpAndSettle();
-      expect(db.added, hasLength(1));
-      expect(room.followed.value, isTrue);
-      await tester.tapAt(const Offset(700, 500));
-      await tester.pumpAndSettle();
-    });
-  }
-  testWidgets('左键和双击信息卡不关注，右键非头像区域也不显示菜单', (tester) async {
-    await mount(tester, 390);
-    for (final point in [
-      tester.getCenter(find.byType(NetImage)),
-      tester.getCenter(find.text('耀言')),
-      tester.getCenter(find.text('抖音直播')),
-      tester.getCenter(find.text('237'))
-    ]) {
-      await doubleTap(tester, point);
-      expect(db.added, isEmpty);
-      expect(find.text('关注'), findsNothing);
-    }
-    await tester.tap(find.text('耀言'),
-        kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
-    await tester.pumpAndSettle();
-    expect(find.text('关注'), findsNothing);
-  });
-  testWidgets('关闭菜单不关注，未加载资料不弹菜单，菜单期间换房不误关注', (tester) async {
-    await mount(tester, 390);
-    final avatar = find.byType(NetImage);
-    await tester.tap(avatar,
-        kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
-    await tester.pumpAndSettle();
-    expect(find.text('关注'), findsOneWidget);
-    await tester.tapAt(const Offset(700, 500));
-    await tester.pumpAndSettle();
-    expect(db.added, isEmpty);
-    await tester.tap(avatar,
-        kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
-    await tester.pumpAndSettle();
-    room.rxRoomId.value = '456';
-    await tester.tap(find.text('关注'));
-    await tester.pumpAndSettle();
-    expect(db.added, isEmpty);
-    room.detail.value = null;
-    await tester.pump();
-    await tester.tap(avatar,
-        kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
-    await tester.pumpAndSettle();
-    expect(find.text('关注'), findsNothing);
   });
 }

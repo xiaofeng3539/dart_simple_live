@@ -1,6 +1,9 @@
 import 'dart:convert';
 
 import 'package:archive/archive.dart';
+import 'package:collection/collection.dart';
+
+import 'webdav_follow_changes.dart';
 
 const webDavFollowsFile = 'SimpleLive_follows.json';
 const webDavTagsFile = 'SimpleLive_Tags.json';
@@ -8,6 +11,11 @@ const _historiesFile = 'SimpleLive_histories.json';
 const _blockedFile = 'SimpleLive_blocked_word.json';
 const _settingsFile = 'SimpleLive_Settings.json';
 const _accountFile = 'SimpleLive_bilibili_account.json';
+
+bool isWebDavSyncSetting(dynamic key) =>
+    key is String &&
+    (key.toLowerCase().startsWith('webdav') ||
+        key.toLowerCase().startsWith('kwebdav'));
 
 Archive decodeWebDavBackup(List<int> bytes) {
   // ZipDecoder accepts some truncated/non-ZIP input as an empty archive.
@@ -201,16 +209,100 @@ Archive mergeWebDavBackups(Archive destination, Archive incoming) {
   final merged = Archive();
   // Reuse untouched entries including future-version files; never extract paths.
   for (final file in destination) {
-    if (!known.contains(file.name)) merged.addFile(file);
-  }
-  for (final file in incoming) {
-    if (!known.contains(file.name) && merged.findFile(file.name) == null) {
+    if (!known.contains(file.name) && file.name != webDavFollowChangesFile) {
       merged.addFile(file);
     }
+  }
+  for (final file in incoming) {
+    if (!known.contains(file.name) &&
+        file.name != webDavFollowChangesFile &&
+        merged.findFile(file.name) == null) {
+      merged.addFile(file);
+    }
+  }
+  final revisions = WebDavFollowChanges.fromArchive(destination)
+    ..merge(WebDavFollowChanges.fromArchive(incoming));
+  if (revisions.rows.isNotEmpty) {
+    final follows = {for (final row in oldFollows) row['id'] as String: row};
+    final tags = {for (final row in mergedTags) row['id'] as String: row};
+    for (final entry in revisions.rows.entries) {
+      if (entry.key == webDavFollowTagOrder) continue;
+      final follow = entry.key.startsWith('follow/');
+      final name = follow ? webDavFollowsFile : webDavTagsFile;
+      final target = follow ? follows : tags;
+      final id = entry.key.substring(entry.key.indexOf('/') + 1);
+      final value = entry.value[2];
+      if (value == null) {
+        target.remove(id);
+      } else {
+        target[id] = _records([Map<String, dynamic>.from(value)], name).single;
+      }
+    }
+    final membersByTag = <String, List<String>>{};
+    for (final follow in follows.values) {
+      final tag = follow['tag'] as String? ?? '全部';
+      (membersByTag[tag] ??= []).add(follow['id'] as String);
+    }
+    for (final tag in tags.values) {
+      final members = membersByTag[tag['tag']] ?? const <String>[];
+      final allowed = members.toSet();
+      tag['userId'] = {
+        ...(tag['userId'] as List).where(allowed.contains),
+        ...members,
+      }.toList();
+    }
+    final order = revisions.rows[webDavFollowTagOrder]?[2] as List? ?? const [];
+    documents[webDavFollowsFile] = {'data': follows.values.toList()};
+    documents[webDavTagsFile] = {
+      'data': [
+        for (final id in {...order, ...tags.keys})
+          if (tags.containsKey(id)) tags[id]
+      ],
+    };
+    documents[webDavFollowChangesFile] = {'data': revisions.rows};
+  }
+  final settings = documents[_settingsFile]?['data'];
+  if (settings is Map) {
+    settings.removeWhere((key, _) => isWebDavSyncSetting(key));
   }
   for (final entry in documents.entries) {
     final bytes = utf8.encode(jsonEncode(entry.value));
     merged.addFile(ArchiveFile(entry.key, bytes.length, bytes));
   }
   return merged;
+}
+
+/// A no-ETag contribution carries only changed records and updated documents.
+Archive webDavBackupDelta(Archive cloud, Archive merged) {
+  final previous = WebDavFollowChanges.fromArchive(cloud).rows;
+  final next = WebDavFollowChanges.fromArchive(merged).rows;
+  final delta = Archive();
+  void add(String name, dynamic value) {
+    final bytes = utf8.encode(jsonEncode({'data': value}));
+    delta.addFile(ArchiveFile(name, bytes.length, bytes));
+  }
+
+  for (final file in merged) {
+    if (file.name == webDavFollowChangesFile) continue;
+    final before = cloud.findFile(file.name);
+    if (file.name == webDavFollowsFile || file.name == webDavTagsFile) {
+      final old = <dynamic, dynamic>{
+        for (final row in before == null ? const [] : _document(before)['data'])
+          row['id']: row,
+      };
+      add(file.name, [
+        for (final row in _document(file)['data'])
+          if (jsonEncode(old[row['id']]) != jsonEncode(row)) row,
+      ]);
+    } else if (before == null ||
+        !const ListEquality<int>().equals(before.content, file.content)) {
+      delta.addFile(file);
+    }
+  }
+  add(webDavFollowChangesFile, {
+    for (final entry in next.entries)
+      if (jsonEncode(previous[entry.key]) != jsonEncode(entry.value))
+        entry.key: entry.value,
+  });
+  return delta;
 }

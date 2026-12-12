@@ -227,7 +227,8 @@ class FollowService extends GetxService with WidgetsBindingObserver {
   Timer? _foregroundDebounceTimer;
   Timer? _douyinRecoveryTimer;
   final _douyinRecoveryIds = <String>{};
-  String? _lastWindowsDouyinToast;
+  final _douyinStatusObservedAt = <String, DateTime>{};
+  String? _lastDouyinToast;
   Timer? _filterFlushTimer;
   DateTime? _lastRefreshCompletedAt;
   DateTime? _lastFilterFlushAt;
@@ -235,6 +236,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
   Future<FollowRefreshSummary>? _activeStatusFuture;
   Future<FollowRefreshSummary>? _activeManualFuture;
   bool _inManualRefresh = false;
+  bool _initialRefresh = false;
 
   /// UI 合并渲染节流窗口（leading 立即首帧 + trailing 50ms 合并重排）。
   Duration filterFlushInterval = const Duration(milliseconds: 50);
@@ -269,7 +271,6 @@ class FollowService extends GetxService with WidgetsBindingObserver {
   DateTime Function() clock = DateTime.now;
 
   bool get isMobilePlatform => Platform.isAndroid || Platform.isIOS;
-  bool get isWindowsPlatform => Platform.isWindows;
 
   // A reload invalidates every outstanding response, including reloads without I/O.
   int _refreshRevision = 0;
@@ -491,6 +492,9 @@ class FollowService extends GetxService with WidgetsBindingObserver {
       if (user.liveStatus.value != 0) continue;
       final entry = snapshot[user.id];
       if (entry == null) continue;
+      if (user.siteId == Constant.kDouyin && entry.observedAt != null) {
+        _douyinStatusObservedAt[user.id] = entry.observedAt!;
+      }
       user.liveStatus.value = entry.status;
       if (entry.status == 2) {
         user.liveStartTime = entry.showTime;
@@ -509,8 +513,11 @@ class FollowService extends GetxService with WidgetsBindingObserver {
   Future<void> _saveStatusSnapshot() async {
     if (_closed || !Get.isRegistered<LocalStorageService>()) return;
     try {
-      final encoded =
-          encodeFollowStatusSnapshot(followList.toList(), now: clock());
+      final encoded = encodeFollowStatusSnapshot(
+        followList.toList(),
+        now: clock(),
+        douyinObservations: _douyinStatusObservedAt,
+      );
       await LocalStorageService.instance
           .setValue(LocalStorageService.kFollowStatusSnapshot, encoded);
     } catch (_) {
@@ -537,12 +544,16 @@ class FollowService extends GetxService with WidgetsBindingObserver {
   /// - 并发重复点击复用同一进行中任务，防止请求堆积；
   /// - 强制走网络实时拉取并等待首轮状态结果完成，单平台异常不阻塞其他平台；
   /// - 无论成功、失败或取消均确保释放刷新状态锁。
-  Future<FollowRefreshSummary> refreshManual({bool showErrorToast = true}) {
+  Future<FollowRefreshSummary> refreshManual({
+    bool showErrorToast = true,
+    bool initial = false,
+  }) {
     final activeManual = _activeManualFuture;
     if (activeManual != null) {
       return activeManual;
     }
-    final operation = _performManualRefresh(showErrorToast: showErrorToast);
+    final operation =
+        _performManualRefresh(showErrorToast: showErrorToast, initial: initial);
     _activeManualFuture = operation;
     operation.whenComplete(() {
       if (identical(_activeManualFuture, operation)) {
@@ -554,10 +565,12 @@ class FollowService extends GetxService with WidgetsBindingObserver {
 
   Future<FollowRefreshSummary> _performManualRefresh({
     required bool showErrorToast,
+    required bool initial,
   }) async {
     if (_closed) return FollowRefreshSummary.empty;
     updating.value = true;
     _inManualRefresh = true;
+    _initialRefresh = initial;
     try {
       final previousStatusFuture = _activeStatusFuture;
       await loadData(updateStatus: true);
@@ -573,7 +586,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
           !_closed &&
           !summary.cancelled &&
           summary.hasErrors) {
-        _showRefreshToast(_manualRefreshToast(summary));
+        _showRefreshToast(_refreshToast(summary, initial: initial));
       }
       return summary;
     } catch (error, stackTrace) {
@@ -584,15 +597,16 @@ class FollowService extends GetxService with WidgetsBindingObserver {
       return FollowRefreshSummary.empty;
     } finally {
       _inManualRefresh = false;
+      _initialRefresh = false;
       if (_closed || _activeStatusFuture == null || followList.isEmpty) {
         updating.value = false;
       }
     }
   }
 
-  String? _manualRefreshToast(FollowRefreshSummary summary) {
+  String? _refreshToast(FollowRefreshSummary summary, {required bool initial}) {
     final message = summary.buildErrorToast();
-    if (!isWindowsPlatform || message == null) return message;
+    if (message == null) return null;
     // Keep the ordinary summary when any other platform also failed.
     final failures = summary.siteStats.values.where((stats) => stats.failed > 0);
     if (failures.length != 1 || failures.single.siteId != Constant.kDouyin) {
@@ -605,9 +619,21 @@ class FollowService extends GetxService with WidgetsBindingObserver {
         !stats.hasNativeLibraryError &&
         !stats.hasAuthError &&
         !stats.hasInvalidEndpointError;
-    final alert = parseOnly ? '部分抖音关注房间的开播状态暂无法确认' : message;
-    if (alert == _lastWindowsDouyinToast) return null;
-    _lastWindowsDouyinToast = alert;
+    final recoverable = parseOnly ||
+        ((stats.hasNetworkError || stats.hasRateLimitError) &&
+            !stats.hasNativeLibraryError &&
+            !stats.hasAuthError &&
+            !stats.hasInvalidEndpointError);
+    if (initial &&
+        recoverable &&
+        (stats.succeeded > 0 ||
+            followList.any((item) =>
+                item.siteId == Constant.kDouyin && item.liveStatus.value != 0))) {
+      return null;
+    }
+    final alert = parseOnly ? '抖音关注开播状态暂无法确认' : message;
+    if (alert == _lastDouyinToast) return null;
+    _lastDouyinToast = alert;
     return alert;
   }
 
@@ -623,9 +649,9 @@ class FollowService extends GetxService with WidgetsBindingObserver {
     await DBService.instance.normalizeFollowTags();
     if (_closed || revision != _refreshRevision) return;
     followList.assignAll(DBService.instance.getFollowList());
-    if (_douyinRecoveryIds.isNotEmpty) {
-      _douyinRecoveryIds.retainAll(followList.map((item) => item.id));
-    }
+    final followedIds = followList.map((item) => item.id).toSet();
+    _douyinRecoveryIds.retainAll(followedIds);
+    _douyinStatusObservedAt.removeWhere((id, _) => !followedIds.contains(id));
     getAllTagList();
     _restoreStatusSnapshot();
     // Empty and cache-only reloads must publish the same coherent snapshot.
@@ -635,6 +661,8 @@ class FollowService extends GetxService with WidgetsBindingObserver {
       await _saveStatusSnapshot();
     } else if (updateStatus) {
       startUpdateStatus();
+    } else {
+      _scheduleDouyinRecovery(const Duration(seconds: 6));
     }
   }
 
@@ -676,6 +704,8 @@ class FollowService extends GetxService with WidgetsBindingObserver {
   }
 
   static const _statusTimeout = Duration(seconds: 8);
+  // The follow-only reflow lookup can precede the API and HTML budgets.
+  static const _douyinStatusTimeout = Duration(seconds: 10);
   static const _batchStatusTimeout = Duration(seconds: 10);
   static const _detailsTimeout = Duration(seconds: 6);
 
@@ -760,7 +790,8 @@ class FollowService extends GetxService with WidgetsBindingObserver {
 
   Future<FollowRefreshSummary> _startStatusUpdate({List<FollowUser>? rooms}) {
     final revision = _bumpRevision();
-    final future = _runUpdateStatus(revision, rooms: rooms);
+    final future =
+        _runUpdateStatus(revision, rooms: rooms, initial: _initialRefresh);
     _activeStatusFuture = future;
     future.whenComplete(() {
       if (identical(_activeStatusFuture, future)) {
@@ -778,7 +809,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
   }
 
   Future<FollowRefreshSummary> _runUpdateStatus(int revision,
-      {List<FollowUser>? rooms}) async {
+      {List<FollowUser>? rooms, required bool initial}) async {
     updatedCount = 0;
     _lastFilterFlushAt = null;
     final ordered = prioritizeFollowUsers(
@@ -847,15 +878,26 @@ class FollowService extends GetxService with WidgetsBindingObserver {
               stats: stats,
             );
           } else if (siteId == Constant.kDouyin) {
-            await _runDouyinSiteStatusQueue(
-              items: items,
-              revision: revision,
-              globalCap: globalCap,
-              isMobile: isMobile,
-              details: details,
-              dirtyFollows: dirtyFollows,
-              stats: stats,
-            );
+            if (initial &&
+                Get.isRegistered<NetworkStatusService>() &&
+                NetworkStatusService.instance.isOffline.value) {
+              _douyinRecoveryIds.addAll(items.map((item) => item.id));
+              stats.recordRemainingFailures(items.length,
+                  CoreError('设备离线', kind: CoreErrorKind.connection));
+            } else {
+              await _runDouyinSiteStatusQueue(
+                items: items,
+                revision: revision,
+                globalCap: initial || rooms != null
+                    ? globalCap.clamp(1, 2)
+                    : globalCap,
+                isMobile: isMobile,
+                details: details,
+                dirtyFollows: dirtyFollows,
+                stats: stats,
+                compensate: rooms == null,
+              );
+            }
           } else {
             await _runSingleSiteStatusQueue(
               siteId: siteId,
@@ -977,12 +1019,12 @@ class FollowService extends GetxService with WidgetsBindingObserver {
     final failedUsers =
         siteStats.values.fold<int>(0, (sum, entry) => sum + entry.failed);
     final douyin = siteStats[Constant.kDouyin];
-    if (isWindowsPlatform && douyin != null) {
+    if (douyin != null) {
       cancelled = cancelled || _closed || revision != _refreshRevision;
       if (!cancelled &&
           douyin.succeeded == douyin.total &&
           (rooms == null || _douyinRecoveryIds.isEmpty)) {
-        _lastWindowsDouyinToast = null;
+        _lastDouyinToast = null;
       }
     }
     return FollowRefreshSummary(
@@ -1083,6 +1125,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
     required Queue<Future<void> Function()> details,
     required Map<String, FollowUser> dirtyFollows,
     FollowSiteRefreshStats? stats,
+    required bool compensate,
   }) async {
     final queue = Queue<FollowUser>.from(items);
     final concurrency = followSiteConcurrency(
@@ -1147,6 +1190,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
                   }
                   if (!guard.isCircuitOpen &&
                       (isRetryableError(error) || isParseError(error)) &&
+                      compensate &&
                       compensationMaxRounds > 0) {
                     retryableFailures.add((item: item, error: error));
                   } else {
@@ -1161,6 +1205,9 @@ class FollowService extends GetxService with WidgetsBindingObserver {
               queue.isNotEmpty &&
               lastFailure != null) {
             stats?.recordRemainingFailures(queue.length, lastFailure!);
+            if (revision == _refreshRevision && !stopOnNativeError) {
+              _douyinRecoveryIds.addAll(queue.map((item) => item.id));
+            }
             queue.clear();
           }
           if (_closed || revision != _refreshRevision) return;
@@ -1288,6 +1335,11 @@ class FollowService extends GetxService with WidgetsBindingObserver {
                 queue.isNotEmpty &&
                 lastFailure != null) {
               stats?.recordRemainingFailures(queue.length, lastFailure!);
+              if (douyinGuard != null &&
+                  revision == _refreshRevision &&
+                  !stopOnNative) {
+                _douyinRecoveryIds.addAll(queue.map((item) => item.id));
+              }
               queue.clear();
             }
           }
@@ -1540,12 +1592,15 @@ class FollowService extends GetxService with WidgetsBindingObserver {
     try {
       final site = Sites.allSites[item.siteId]!;
       final source = site.liveSite;
-      final status =
-          await source.getFollowStatus(roomId: item.roomId).timeout(_statusTimeout);
+      final status = await source.getFollowStatus(roomId: item.roomId).timeout(
+          source is DouyinSite ? _douyinStatusTimeout : _statusTimeout);
       onOutcome?.call(true, null);
       if (!isCurrent()) return null;
       if (requireListed && item.siteId == Constant.kDouyin) {
         _douyinRecoveryIds.remove(item.id);
+      }
+      if (item.siteId == Constant.kDouyin) {
+        _douyinStatusObservedAt[item.id] = clock();
       }
 
       final task = await _applyFollowStatus(
@@ -1565,7 +1620,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
       return task;
     } catch (error, stackTrace) {
       if (requireListed && item.siteId == Constant.kDouyin && isCurrent()) {
-        if (isNetworkError(error) || isParseError(error)) {
+        if (isRetryableError(error) || isParseError(error)) {
           _douyinRecoveryIds.add(item.id);
         } else {
           _douyinRecoveryIds.remove(item.id);
@@ -1979,6 +2034,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
     _foregroundDebounceTimer?.cancel();
     _foregroundDebounceTimer = null;
     _douyinRecoveryIds.clear();
+    _douyinStatusObservedAt.clear();
     _filterFlushTimer?.cancel();
     _filterFlushTimer = null;
     _filterFlushPending = false;

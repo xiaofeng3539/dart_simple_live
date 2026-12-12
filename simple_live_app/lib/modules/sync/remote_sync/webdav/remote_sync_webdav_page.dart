@@ -42,19 +42,19 @@ class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
                           leading: const Icon(Icons.cloud_circle_outlined),
                           subtitle: Text(controller.user.value),
                           trailing: const Icon(Icons.logout),
-                          onTap: controller.isSyncing.value
+                          onTap: controller.syncing
                               ? null
                               : () => controller.onLogout(),
                         ),
                         AppStyle.divider,
                         ListTile(
-                          title: const Text("上传并补充未关注的"),
-                          enabled: !controller.isSyncing.value,
+                          title: const Text("上传并合并"),
+                          enabled: !controller.syncing,
                           subtitle: Text(
-                              "保留云端已有关注、标签和顺序\n上次上传：${controller.lastUploadTime}"),
+                              "合并关注、标签和排序\n上次上传：${controller.lastUploadTime}"),
                           leading: const Icon(Icons.cloud_upload_outlined),
                           trailing: const Icon(Icons.chevron_right),
-                          onTap: controller.isSyncing.value
+                          onTap: controller.syncing
                               ? null
                               : () async {
                                   await controller.doWebDAVUpload();
@@ -62,54 +62,38 @@ class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
                         ),
                         AppStyle.divider,
                         ListTile(
-                          title: const Text("下载并补充未关注的"),
-                          enabled: !controller.isSyncing.value,
+                          title: const Text("下载并合并"),
+                          enabled: !controller.syncing,
                           subtitle: Text(
-                              "保留本机已有关注、标签和顺序\n上次下载：${controller.lastRecoverTime}"),
+                              "合并关注、标签和排序\n上次下载：${controller.lastRecoverTime}"),
                           leading: const Icon(Icons.cloud_download_outlined),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               IconButton(
                                 icon: const Icon(Icons.settings),
-                                onPressed: controller.isSyncing.value
-                                    ? null
-                                    : showSetting,
+                                onPressed:
+                                    controller.syncing ? null : showSetting,
                               ),
                               const Icon(Icons.chevron_right),
                             ],
                           ),
-                          onTap: controller.isSyncing.value
+                          onTap: controller.syncing
                               ? null
                               : () async {
                                   await controller.doWebDAVRecovery();
                                 },
-                          onLongPress:
-                              controller.isSyncing.value ? null : showSetting,
+                          onLongPress: controller.syncing ? null : showSetting,
                         ),
                         AppStyle.divider,
-                        SwitchListTile(
-                          secondary: const Icon(Icons.sync),
-                          title: const Text("自动同步"),
-                          subtitle: Text(
-                            controller.lastAutoSyncStatus.isEmpty
-                                ? "启动自动拉取合并，关注/标签/屏蔽词变更后自动上传"
-                                : "启动自动拉取合并，变更后自动上传\n${controller.lastAutoSyncStatus}",
-                          ),
-                          value: controller.autoSyncEnabled,
-                          onChanged: controller.isSyncing.value
-                              ? null
-                              : controller.setAutoSyncEnabled,
-                        ),
-                        AppStyle.divider,
-                        SwitchListTile(
-                          secondary: const Icon(Icons.wifi),
-                          title: const Text("仅 Wi-Fi 自动同步"),
-                          subtitle: const Text("移动流量下暂存变更，连接 Wi-Fi 后自动上传"),
-                          value: controller.webDavWifiOnly,
-                          onChanged: controller.isSyncing.value
-                              ? null
-                              : controller.setWebDavWifiOnly,
+                        ListTile(
+                          leading: const Icon(Icons.sync),
+                          title: const Text('同步状态'),
+                          subtitle: Text(controller.syncing
+                              ? '正在同步'
+                              : controller.lastAutoSyncStatus.isEmpty
+                                  ? '启动时自动拉取，数据变更后自动上传'
+                                  : controller.lastAutoSyncStatus),
                         ),
                       ],
               ),
@@ -122,7 +106,7 @@ class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
 
   void showSetting() {
     Utils.showBottomSheet(
-      title: '下载补充选项（保留本机已有数据）',
+      title: '下载合并选项',
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -134,7 +118,7 @@ class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
               title: const Text("同步关注列表"),
               value: controller.isSyncFollows.value,
               controlAffinity: ListTileControlAffinity.trailing,
-              onChanged: controller.isSyncing.value
+              onChanged: controller.syncing
                   ? null
                   : (value) => controller.changeIsSyncFollows(),
             ),
@@ -146,7 +130,7 @@ class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
               title: const Text("同步播放历史记录"),
               value: controller.isSyncHistories.value,
               controlAffinity: ListTileControlAffinity.trailing,
-              onChanged: controller.isSyncing.value
+              onChanged: controller.syncing
                   ? null
                   : (value) => controller.changeIsSyncHistories(),
             ),
@@ -158,7 +142,7 @@ class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
               title: const Text("同步屏蔽字"),
               value: controller.isSyncBlockWord.value,
               controlAffinity: ListTileControlAffinity.trailing,
-              onChanged: controller.isSyncing.value
+              onChanged: controller.syncing
                   ? null
                   : (value) => controller.changeIsSyncBlockWord(),
             ),
@@ -170,7 +154,7 @@ class RemoteSyncWebDAVPage extends GetView<RemoteSyncWebDAVController> {
               title: const Text("同步哔哩哔哩账号"),
               value: controller.isSyncBilibiliAccount.value,
               controlAffinity: ListTileControlAffinity.trailing,
-              onChanged: controller.isSyncing.value
+              onChanged: controller.syncing
                   ? null
                   : (value) => controller.changeIsSyncBilibiliAccount(),
             ),

@@ -46,7 +46,7 @@ class _FollowUserPageState extends State<FollowUserPage>
     _filterFade = AnimationController(vsync: this, value: 1);
     controller.restoreDefaultFilter();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) controller.refreshData();
+      if (mounted) controller.refreshInitialData();
     });
     // 主导航缓存页面；返回关注页时也恢复默认，而非沿用临时筛选。
     if (Get.isRegistered<IndexedController>()) {

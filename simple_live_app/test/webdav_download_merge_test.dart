@@ -12,7 +12,9 @@ import 'package:simple_live_app/models/db/follow_user_tag.dart';
 import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/modules/sync/remote_sync/webdav/remote_sync_webdav_controller.dart';
 import 'package:simple_live_app/modules/sync/remote_sync/webdav/webdav_client.dart';
+import 'package:simple_live_app/modules/sync/remote_sync/webdav/webdav_follow_changes.dart';
 import 'package:simple_live_app/services/db_service.dart';
+import 'package:simple_live_app/services/webdav_auto_sync_service.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/services/bilibili_account_service.dart';
@@ -84,6 +86,50 @@ void main() {
     await Hive.close();
     Get.reset();
     await temp.delete(recursive: true);
+  });
+
+  test('本地取消关注写入墓碑，重建服务后旧备份也不会把主播补回来', () async {
+    await LocalStorageService.instance.setValue(
+      LocalStorageService.kWebDAVUri,
+      'https://webdav.example.test/dav/',
+    );
+    final service =
+        Get.put(WebDavAutoSyncService(isOfflineOverride: () => true));
+    final row = fixture.user('huya_1', '旧关注');
+    await db.addFollow(FollowUser.fromJson(row));
+    await db.deleteFollow('huya_1');
+    expect(service.hasPendingUpload, isTrue);
+    await Get.delete<WebDavAutoSyncService>(force: true);
+
+    final restarted =
+        Get.put(WebDavAutoSyncService(isOfflineOverride: () => true));
+    dav.bytes = fixture.zip({
+      fixture.follows: fixture.data([row])
+    });
+    await restarted.recoverBackup(client: dav);
+    expect(db.getFollowExist('huya_1'), isFalse);
+    expect(restarted.hasPendingUpload, isTrue);
+
+    final changed = fixture.user('huya_2', '另一台新增', tag: '新标签');
+    final tag = fixture.tag('t2', '新标签', ['huya_2']);
+    dav.bytes = fixture.zip({
+      fixture.follows: fixture.data([changed]),
+      fixture.tags: fixture.data([tag]),
+      webDavFollowChangesFile: {
+        'data': {
+          'follow/huya_2': [30, 'remote', changed],
+          'tag/t2': [30, 'remote', tag],
+          'order': [
+            30,
+            'remote',
+            ['t2']
+          ],
+        },
+      },
+    });
+    await restarted.recoverBackup(client: dav);
+    expect(db.getFollowList().map((user) => user.id), ['huya_2']);
+    expect(db.getFollowTagList().single.userId, ['huya_2']);
   });
 
   testWidgets('下载仅补充未关注用户，排序后的整数标签key不造成重复且新成员追加末尾', (tester) async {

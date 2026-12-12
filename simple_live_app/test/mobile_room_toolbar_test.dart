@@ -7,18 +7,7 @@ import 'package:simple_live_app/modules/live_room/live_room_page.dart';
 
 class _Room extends LiveRoomController {
   _Room() : super(pSite: Sites.allSites['huya']!, pRoomId: '1');
-  int follows = 0, removes = 0, refreshes = 0;
-  @override
-  void followUser() {
-    follows++;
-    followed.value = true;
-  }
-
-  @override
-  void removeFollowUser() {
-    removes++;
-    followed.value = false;
-  }
+  int refreshes = 0;
 
   @override
   void refreshRoom() {
@@ -91,25 +80,14 @@ void main() {
       }
     });
   }
-  testWidgets('右上角更多保留关注、取消关注、刷新和分享入口', (tester) async {
+  testWidgets('右上角更多保留刷新和分享入口', (tester) async {
     final room = await mount(tester, const Size(390, 844));
     await tester.tap(find.byIcon(Icons.more_horiz));
     await tester.pumpAndSettle();
-    expect(find.text('关注主播'), findsOneWidget);
+    expect(find.text('关注主播'), findsNothing);
+    expect(find.text('取消关注'), findsNothing);
     expect(find.text('刷新'), findsOneWidget);
     expect(find.text('分享直播间'), findsOneWidget);
-    await tester.tap(find.text('关注主播'));
-    await tester.pumpAndSettle();
-    expect(room.follows, 1);
-    expect(find.text('关注主播'), findsNothing);
-    await tester.tap(find.byIcon(Icons.more_horiz));
-    await tester.pumpAndSettle();
-    expect(find.text('取消关注'), findsOneWidget);
-    await tester.tap(find.text('取消关注'));
-    await tester.pumpAndSettle();
-    expect(room.removes, 1);
-    await tester.tap(find.byIcon(Icons.more_horiz));
-    await tester.pumpAndSettle();
     await tester.tap(find.text('刷新'));
     expect(room.refreshes, 1);
     Get.back();

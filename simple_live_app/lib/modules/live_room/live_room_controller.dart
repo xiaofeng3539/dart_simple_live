@@ -17,6 +17,7 @@ import 'package:simple_live_app/services/room_startup_cache.dart';
 import 'package:simple_live_app/services/playback_route_history.dart';
 import 'package:simple_live_app/services/startup_trace.dart';
 import 'package:simple_live_app/services/stream_route_prober.dart';
+import 'package:simple_live_app/widgets/auto_exit_duration_picker.dart';
 import 'package:simple_live_app/widgets/live_message_content.dart';
 import 'dart:io';
 
@@ -97,6 +98,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       : rxInitialCover.value;
   var online = 0.obs;
   var followed = false.obs;
+  final _followMutationPending = false.obs;
+  bool get followMutationPending => _followMutationPending.value;
+  StreamSubscription<dynamic>? _followSubscription;
   var liveStatus = false.obs;
   // Unlike the initial false liveStatus, this means the server confirmed offline.
   var roomOffline = false.obs;
@@ -585,6 +589,14 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       }
     });
     followed.value = DBService.instance.getFollowExist("${site.id}_$roomId");
+    _followSubscription = DBService.instance.followBox.watch().listen((event) {
+      if (!_roomClosed &&
+          !followMutationPending &&
+          (event.key == '${site.id}_$roomId' ||
+              event.key == '${site.id}_$_followRoomId')) {
+        _refreshFollowed();
+      }
+    });
     _loadSelfChatNickname();
     loadData(reusePrefetch: true);
     if (Get.isRegistered<NetworkStatusService>()) {
@@ -2769,7 +2781,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _followShortcutRoom = null;
   }
 
-  void followByDoubleQ() {
+  void followByDoubleQ() async {
     final currentDetail = detail.value;
     if (_roomClosed || isClosed || currentDetail == null || followed.value) {
       resetFollowShortcut();
@@ -2780,8 +2792,11 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         _followShortcutRoom == currentRoom;
     resetFollowShortcut();
     if (secondPress) {
-      followUser();
-      if (followed.value) {
+      await followUser();
+      if (!_roomClosed &&
+          !isClosed &&
+          currentRoom == (site, roomId, detail.value) &&
+          followed.value) {
         SmartDialog.showToast('关注成功', displayTime: const Duration(seconds: 2));
       }
     } else {
@@ -2789,27 +2804,6 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       _followShortcutTimer = Timer(
           const Duration(milliseconds: 400), resetFollowShortcut);
     }
-  }
-
-  /// 关注用户
-  void followUser() {
-    if (detail.value == null) {
-      return;
-    }
-    final followRoom = _followRoomId;
-    final id = '${site.id}_$followRoom';
-    DBService.instance.addFollow(
-      FollowUser(
-        id: id,
-        roomId: followRoom,
-        siteId: site.id,
-        userName: detail.value?.userName ?? "",
-        face: detail.value?.userAvatar ?? "",
-        addTime: DateTime.now(),
-      ),
-    );
-    followed.value = true;
-    EventBus.instance.emit(Constant.kUpdateFollow, id);
   }
 
   String get _followRoomId {
@@ -2827,25 +2821,54 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
         (canonical != roomId && database.getFollowExist('${site.id}_$roomId'));
   }
 
-  /// 取消关注用户
-  void removeFollowUser() async {
-    if (detail.value == null) {
-      return;
-    }
-    if (!await Utils.showAlertDialog("确定要取消关注该用户吗？", title: "取消关注")) {
-      return;
-    }
+  Future<void> followUser() => _setFollowed(true);
+  Future<void> removeFollowUser() => _setFollowed(false);
 
-    final canonical = _followRoomId;
-    final id = '${site.id}_$canonical';
-    final database = DBService.instance;
-    if (canonical == roomId) {
-      await database.deleteFollow(id);
-    } else {
-      await database.deleteFollows([id, '${site.id}_$roomId']);
+  Future<void> _setFollowed(bool target) async {
+    final profile = detail.value;
+    if (_roomClosed || isClosed || profile == null || followMutationPending) {
+      return;
     }
-    followed.value = false;
-    EventBus.instance.emit(Constant.kUpdateFollow, id);
+    final targetSite = site;
+    final requestedRoom = roomId;
+    final canonical = _followRoomId;
+    final id = '${targetSite.id}_$canonical';
+    final alias = '${targetSite.id}_$requestedRoom';
+    final database = DBService.instance;
+    _refreshFollowed();
+    if (followed.value == target) return;
+
+    _followMutationPending.value = true;
+    try {
+      if (target) {
+        await database.addFollow(FollowUser(
+          id: id,
+          roomId: canonical,
+          siteId: targetSite.id,
+          userName: profile.userName,
+          face: profile.userAvatar,
+          addTime: DateTime.now(),
+        ));
+      } else if (id == alias) {
+        await database.deleteFollow(id);
+      } else {
+        await database.deleteFollows([id, alias]);
+      }
+      EventBus.instance.emit(Constant.kUpdateFollow, id);
+    } catch (error, stack) {
+      Log.e('更新关注状态失败：$error', stack);
+      if (!_roomClosed &&
+          !isClosed &&
+          site == targetSite &&
+          roomId == requestedRoom) {
+        SmartDialog.showToast('更新关注失败，请重试');
+      }
+    } finally {
+      if (!_roomClosed && !isClosed) {
+        _refreshFollowed();
+        _followMutationPending.value = false;
+      }
+    }
   }
 
   bool _sharingRoom = false;
@@ -3425,31 +3448,14 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
               ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () async {
-                var value = await showTimePicker(
-                  context: Get.context!,
-                  initialTime: TimeOfDay(
-                    hour: autoExitMinutes.value ~/ 60,
-                    minute: autoExitMinutes.value % 60,
-                  ),
-                  initialEntryMode: TimePickerEntryMode.inputOnly,
-                  builder: (_, child) {
-                    return MediaQuery(
-                      data: Get.mediaQuery.copyWith(
-                        alwaysUse24HourFormat: true,
-                      ),
-                      child: child!,
-                    );
-                  },
+                final minutes = await showAutoExitDurationPicker(
+                  Get.context!,
+                  initialMinutes: autoExitMinutes.value,
                 );
-                if (value == null || (value.hour == 0 && value.minute == 0)) {
-                  return;
-                }
-                var duration =
-                    Duration(hours: value.hour, minutes: value.minute);
-                autoExitMinutes.value = duration.inMinutes;
+                if (minutes == null || _roomClosed) return;
+                autoExitMinutes.value = minutes;
                 AppSettingsController.instance
-                    .setRoomAutoExitDuration(autoExitMinutes.value);
-                //setAutoExitDuration(duration.inMinutes);
+                    .setRoomAutoExitDuration(minutes);
                 setAutoExit();
               },
             ),
@@ -3817,6 +3823,8 @@ ${errorStackTrace ?? ''}''');
       _showDanmakuWorker = null;
       unawaited(_networkSubscription?.cancel());
       _networkSubscription = null;
+      unawaited(_followSubscription?.cancel());
+      _followSubscription = null;
       _nativePlaybackEvents?.dispose();
       _nativePlaybackEvents = null;
       _lineWatch.stop();

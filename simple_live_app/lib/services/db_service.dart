@@ -3,6 +3,7 @@ import 'package:hive/hive.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
 import 'package:simple_live_app/models/db/history.dart';
+import 'package:simple_live_app/modules/sync/remote_sync/webdav/webdav_follow_changes.dart';
 import 'package:simple_live_app/services/webdav_auto_sync_service.dart';
 import 'package:uuid/uuid.dart';
 import 'package:collection/collection.dart';
@@ -134,7 +135,7 @@ class DBService extends GetxService {
         final resolved = _resolveTagId(id);
         await tagBox.delete(resolved);
         await _normalizeFollowTags();
-        WebDavAutoSyncService.notifyLocalMutation();
+        await WebDavAutoSyncService.recordFollowMutation({'tag/$resolved': null});
       });
 
   Future<void> updateFollowTag(FollowUserTag followTag) =>
@@ -149,7 +150,10 @@ class DBService extends GetxService {
                 : followTag.userId.toSet().toList());
         await tagBox.put(id, tag);
         await _normalizeFollowTags();
-        WebDavAutoSyncService.notifyLocalMutation();
+        final stored = tagBox.get(id);
+        if (stored != null) {
+          await WebDavAutoSyncService.recordFollowMutation({'tag/$id': stored.toJson()});
+        }
       });
 
   Future<FollowUserTag> addFollowTag(String tag) =>
@@ -162,7 +166,7 @@ class DBService extends GetxService {
         final item = FollowUserTag(id: uuid.v4(), tag: tag, userId: []);
         await tagBox.put(item.id, item);
         await _normalizeFollowTags();
-        WebDavAutoSyncService.notifyLocalMutation();
+        await WebDavAutoSyncService.recordFollowMutation({'tag/${item.id}': item.toJson()});
         return tagBox.get(item.id)!;
       });
 
@@ -180,9 +184,19 @@ class DBService extends GetxService {
       }.toList();
       // A separate, lazily opened metadata box preserves both UUID keys and
       // ordering without clearing the tag box or dropping concurrently added tags.
-      await _tagOrderBox!.put('ids', order);
-      WebDavAutoSyncService.notifyLocalMutation();
+      if (await writeFollowTagOrder(order)) {
+        await WebDavAutoSyncService.recordFollowMutation({webDavFollowTagOrder: order});
+      }
     });
+  }
+
+  /// Called within the follow/tag mutation queue, including cloud recovery.
+  Future<bool> writeFollowTagOrder(List<String> order) async {
+    _tagOrderBox ??= await Hive.openBox<List>('${tagBox.name}_order');
+    final previous = _tagOrderBox!.get('ids', defaultValue: <String>[])!;
+    if (const ListEquality().equals(previous, order)) return false;
+    await _tagOrderBox!.put('ids', order);
+    return true;
   }
 
   bool getFollowExist(String id) {
@@ -228,14 +242,20 @@ class DBService extends GetxService {
           await tagBox.put(key, tag.copyWith(userId: members.toSet().toList()));
         }
         await followBox.delete(source.id);
+        await WebDavAutoSyncService.recordFollowMutation({
+          'follow/${source.id}': null,
+          'follow/$id': target.toJson(),
+        });
         _followRoomAliases[source.id] = id;
         return true;
       });
 
-  Future addFollow(FollowUser follow) async {
-    await followBox.put(follow.id, follow);
-    WebDavAutoSyncService.notifyLocalMutation();
-  }
+  Future addFollow(FollowUser follow) => runFollowTagMutation(() async {
+        await followBox.put(follow.id, follow);
+        await WebDavAutoSyncService.recordFollowMutation({
+          'follow/${follow.id}': follow.toJson(),
+        });
+      });
 
   /// Writes follow metadata cached from live status polling without triggering
   /// WebDAV auto-upload.
@@ -253,12 +273,15 @@ class DBService extends GetxService {
 
   Future<void> deleteFollows(Iterable<String> ids) =>
       runFollowTagMutation(() async {
-        await followBox.deleteAll({
+        final removed = {
           ...ids,
           for (final id in ids)
             if (_followRoomAliases.containsKey(id)) _followRoomAliases[id]!,
+        };
+        await followBox.deleteAll(removed);
+        await WebDavAutoSyncService.recordFollowMutation({
+          for (final id in removed) 'follow/$id': null,
         });
-        WebDavAutoSyncService.notifyLocalMutation();
       });
 
   History? getHistory(String id) {

@@ -27,7 +27,6 @@ void main() {
     expect(settings.qualityLevelCellular.value, 2);
     expect(settings.preferNativeFrameRate.value, isFalse);
     expect(settings.windowsSuperResolution.value, isTrue);
-    expect(settings.webDavWifiOnly.value, isFalse);
     expect(settings.autoRotateFullScreen.value, isFalse);
   });
 

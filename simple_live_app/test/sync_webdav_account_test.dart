@@ -26,15 +26,9 @@ class _TestBiliAccountService extends BiliBiliAccountService {
   Future loadUserInfo() async {}
 }
 
-class _TestWebDavController extends RemoteSyncWebDAVController {
-  @override
-  Future<void> checkIsLogin() async {
-    notLogin.value = false;
-  }
-}
-
 class _FakeSignalR extends SignalRService {
-  final sent = <({String roomName, String action, bool overlay, String content})>[];
+  final sent =
+      <({String roomName, String action, bool overlay, String content})>[];
 
   @override
   Future<Resp> sendContent({
@@ -121,15 +115,14 @@ void main() {
       );
 
       final webdavCtrl = Get.put<RemoteSyncWebDAVController>(
-        _TestWebDavController(),
-      ) as _TestWebDavController;
+        RemoteSyncWebDAVController(),
+      );
       expect(webdavCtrl.notLogin.value, isTrue);
 
       const payload = WebDavAccountPayload(
         uri: 'https://dav.jianguoyun.com/dav/',
         user: 'test@example.com',
         password: 'pw123',
-        autoSync: true,
       );
       expect(await WebDavAccountSync.applyLocal(payload), isTrue);
       expect(await WebDavAccountSync.applyLocal(payload), isFalse);
@@ -138,8 +131,6 @@ void main() {
       expect(local.uri, 'https://dav.jianguoyun.com/dav/');
       expect(local.user, 'test@example.com');
       expect(local.password, 'pw123');
-      expect(local.autoSync, isTrue);
-      expect(settings.webDavAutoSync.value, isTrue);
       expect(webdavCtrl.user.value, 'test@example.com');
       expect(webdavCtrl.notLogin.value, isFalse);
     });
@@ -180,7 +171,6 @@ void main() {
         uri: 'https://dav.example.com/dav/',
         user: 'desk@example.com',
         password: 'desk-password',
-        autoSync: true,
       ));
 
       await controller.syncAll();
@@ -207,7 +197,6 @@ void main() {
         'uri': 'https://dav.example.com/dav/',
         'user': 'desk@example.com',
         'password': 'desk-password',
-        'autoSync': true,
       });
 
       // 在另一台“手机端控制器”上回放收到的数据，完整还原全部本地状态
@@ -220,7 +209,6 @@ void main() {
       await storage.setValue(LocalStorageService.kWebDAVUri, '');
       await storage.setValue(LocalStorageService.kWebDAVUser, '');
       await storage.setValue(LocalStorageService.kWebDAVPassword, '');
-      settings.setWebDavAutoSync(false);
 
       await controller.onReceiveFavorite(false, sent[0].content);
       await controller.onReceiveHistory(false, sent[1].content);
@@ -237,7 +225,6 @@ void main() {
       expect(mobileWebDav.uri, 'https://dav.example.com/dav/');
       expect(mobileWebDav.user, 'desk@example.com');
       expect(mobileWebDav.password, 'desk-password');
-      expect(mobileWebDav.autoSync, isTrue);
     });
 
     test('未登录 B 站时也能单独同步 WebDAV 账号，且兼容旧版仅传 List/仅传 cookie', () async {

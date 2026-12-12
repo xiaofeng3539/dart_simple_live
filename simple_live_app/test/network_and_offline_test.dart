@@ -80,11 +80,14 @@ void main() {
       const douyuGood = 'https://cdn-b.douyu.com/live/2001.flv';
 
       history.success('huya', '原画', huyaBad, const Duration(milliseconds: 50));
-      history.success('huya', '原画', huyaGood, const Duration(milliseconds: 120));
+      history.success(
+          'huya', '原画', huyaGood, const Duration(milliseconds: 120));
       history.failure('huya', '原画', huyaBad);
 
-      history.success('douyu', '原画', douyuBad, const Duration(milliseconds: 50));
-      history.success('douyu', '原画', douyuGood, const Duration(milliseconds: 120));
+      history.success(
+          'douyu', '原画', douyuBad, const Duration(milliseconds: 50));
+      history.success(
+          'douyu', '原画', douyuGood, const Duration(milliseconds: 120));
       history.failure('douyu', '原画', douyuBad);
 
       // blocked 状态下均选择较慢的备选节点
@@ -138,20 +141,15 @@ void main() {
       service.onClose();
     });
 
-    test('WebDavAutoSyncService 离线/非 Wi-Fi 时暂存待传脏标记并允许门控校验', () async {
+    test('WebDavAutoSyncService 离线暂存，任意网络恢复后上传', () async {
       var offline = true;
-      var wifi = false;
-      var wifiOnly = true;
       var pending = false;
       var uploadCount = 0;
 
       final service = WebDavAutoSyncService(
         debounceDuration: const Duration(milliseconds: 15),
         hasCredentialsOverride: () => true,
-        autoSyncEnabledOverride: () => true,
-        wifiOnlyOverride: () => wifiOnly,
         isOfflineOverride: () => offline,
-        isWifiOverride: () => wifi,
         setPendingUploadOverride: (v) => pending = v,
         readPendingUploadOverride: () => pending,
         buildBackupBytesOverride: () async => [1, 2, 3],
@@ -165,15 +163,7 @@ void main() {
       expect(uploadCount, 0);
       expect(pending, isTrue);
 
-      // 非 Wi-Fi 但仍开启仅 Wi-Fi 同步时不上传
       offline = false;
-      service.scheduleUpload();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(uploadCount, 0);
-      expect(pending, isTrue);
-
-      // 接入 Wi-Fi 后允许上传并清除待传标记
-      wifi = true;
       service.scheduleUpload();
       await Future<void>.delayed(const Duration(milliseconds: 60));
       expect(uploadCount, 1);

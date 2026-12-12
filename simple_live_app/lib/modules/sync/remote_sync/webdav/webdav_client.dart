@@ -12,10 +12,39 @@ import 'package:webdav_client/webdav_client.dart';
 // ignore: implementation_imports
 import 'package:webdav_client/src/xml.dart' show WebdavXml, fileXmlStr;
 import 'webdav_backup_merge.dart';
+import 'webdav_follow_changes.dart';
+
+class WebDavHttpFailure extends StateError {
+  WebDavHttpFailure(String operation, this.status)
+      : super('$operation（HTTP $status）');
+
+  final int? status;
+}
+
+class WebDavNoBackup extends StateError {
+  WebDavNoBackup() : super('云端还没有备份');
+}
+
+bool isRetryableWebDavError(Object error) =>
+    error is TimeoutException ||
+    error is WebDavHttpFailure &&
+        (error.status == 408 ||
+            error.status == 429 ||
+            (error.status ?? 0) >= 500) ||
+    error is DioException &&
+        const {
+          DioExceptionType.connectionError,
+          DioExceptionType.connectionTimeout,
+          DioExceptionType.receiveTimeout,
+          DioExceptionType.sendTimeout,
+        }.contains(error.type);
 
 class DAVClient {
   late Client client;
-  Completer<bool> pingCompleter = Completer();
+  Archive? lastMergedBackup;
+  final _verifiedDeltas = <String, Uint8List>{};
+  late final Completer<bool> pingCompleter = Completer<bool>()
+    ..complete(_ping());
 
   DAVClient(
     String webDAVUri,
@@ -36,13 +65,13 @@ class DAVClient {
     client.setConnectTimeout(8000);
     client.setSendTimeout(8000);
     client.setReceiveTimeout(8000);
-    pingCompleter.complete(_ping());
   }
 
   Future<bool> _ping() async {
     try {
-      await client.ping();
-      return true;
+      final response = await _request<String>('PROPFIND', '/',
+          headers: {'depth': '0'}, data: fileXmlStr);
+      return response.statusCode == 207;
     } catch (_) {
       return false;
     }
@@ -53,8 +82,11 @@ class DAVClient {
 
   String get backupFile => "$root/backup.zip";
 
+  /// Returns whether a cloud write was needed.
   Future<bool> backup(Uint8List data) async {
+    lastMergedBackup = null;
     final local = decodeWebDavBackup(data);
+    final tracksChanges = local.findFile(webDavFollowChangesFile) != null;
     // Validate the snapshot before any request, even for a first upload.
     mergeWebDavBackups(Archive(), local);
     for (var attempt = 0; attempt < 3; attempt++) {
@@ -68,38 +100,46 @@ class DAVClient {
       // skip after every committed contribution has been fetched and verified.
       // In particular, do not create another full snapshot on no-ETag servers
       // when this device has nothing new to contribute.
-      if (!absent && _sameBackupContents(cloud, merged)) return true;
-      if (!absent &&
-          (etag == null || !etag.startsWith('"') || !etag.endsWith('"'))) {
+      if (cloud.findFile(webDavFollowsFile) != null &&
+          _sameBackupContents(cloud, merged)) {
+        lastMergedBackup = merged;
+        return false;
+      }
+      final strongEtag =
+          etag != null && etag.startsWith('"') && etag.endsWith('"');
+      if (absent ? tracksChanges : !strongEtag) {
         // Many WebDAV services omit GET ETags or expose only weak validators.
-        // Do NOT turn that into either a hard failure or an unconditional PUT
-        // of backup.zip. Independent, immutable contributions need no server
-        // compare-and-swap and two devices cannot overwrite one another.
-        // Store the merged snapshot, not conflicting local records. Even if a
-        // device clock is behind, reading its snapshot first retains all cloud
-        // values the device had already observed before it uploaded.
+        // An absent baseline also says nothing about reliability of conditional
+        // creation. New snapshots bootstrap with independent contributions.
+        if (absent && cloud.isEmpty) await _ensureBackupDirectory();
+        final contribution = tracksChanges && cloud.isNotEmpty
+            ? webDavBackupDelta(cloud, merged)
+            : merged;
         await _uploadIncremental(
-            Uint8List.fromList(ZipEncoder().encode(merged)));
+            Uint8List.fromList(ZipEncoder().encode(contribution)));
+        lastMergedBackup = merged;
         return true;
       }
       final bytes = Uint8List.fromList(ZipEncoder().encode(merged));
-      if (absent) await client.mkdir(root);
-      final result = await client.c.req(
-        client, 'PUT', backupFile,
-        // A replayable byte body also survives a digest-auth challenge.
-        data: bytes,
-        optionsHandler: (options) {
-          options.headers?['content-type'] = 'application/zip';
-          options.headers?['content-length'] = bytes.length;
-          options.headers?[absent ? 'If-None-Match' : 'If-Match'] =
-              absent ? '*' : etag;
-        },
-      );
-      if ([200, 201, 204].contains(result.statusCode)) return true;
+      if (absent) await _ensureBackupDirectory();
+      final result = await _put(backupFile, bytes,
+          condition: absent ? 'If-None-Match' : 'If-Match',
+          validator: absent ? '*' : etag!);
+      if ([200, 201, 204].contains(result.statusCode)) {
+        lastMergedBackup = merged;
+        return true;
+      }
       if (result.statusCode == 412) continue;
-      throw StateError('上传备份失败（HTTP ${result.statusCode}）');
+      throw WebDavHttpFailure('上传备份失败', result.statusCode);
     }
     throw StateError('云端备份被其他设备更新，请稍后重试；没有覆盖云端数据');
+  }
+
+  Future<void> _ensureBackupDirectory() async {
+    final mkdir = await _request<String>('MKCOL', '$root/');
+    if (mkdir.statusCode != 201 && mkdir.statusCode != 405) {
+      throw WebDavHttpFailure('创建备份目录失败', mkdir.statusCode);
+    }
   }
 
   Future<List<int>> recovery() async {
@@ -109,7 +149,7 @@ class DAVClient {
         : decodeWebDavBackup(response.data!);
     final combined = await _mergeIncrementals(baseline);
     if (combined.findFile(webDavFollowsFile) == null) {
-      throw StateError('云端还没有备份');
+      throw WebDavNoBackup();
     }
     return ZipEncoder().encode(combined);
   }
@@ -131,17 +171,14 @@ class DAVClient {
   }
 
   Future<Archive> _mergeIncrementals(Archive baseline) async {
-    List<File> entries;
-    try {
-      final response =
-          await client.c.wdPropfind(client, '$root/', true, fileXmlStr);
-      entries = WebdavXml.toFiles('$root/', response.data, skipSelf: false);
-    } on DioException catch (error) {
-      if (error.response?.statusCode == 404 && baseline.isEmpty) {
-        return baseline;
-      }
-      rethrow;
+    final response = await _request<String>('PROPFIND', '$root/',
+        headers: {'depth': '1'}, data: fileXmlStr);
+    if (response.statusCode == 404 && baseline.isEmpty) return baseline;
+    if (response.statusCode != 207) {
+      throw WebDavHttpFailure('读取备份目录失败', response.statusCode);
     }
+    final entries =
+        WebdavXml.toFiles('$root/', response.data!, skipSelf: false);
     // A receipt is published only AFTER the immutable ZIP was read back and
     // verified. Failed/partial uploads have no receipt and cannot poison sync.
     final snapshots = entries.where((entry) {
@@ -161,13 +198,28 @@ class DAVClient {
     for (var start = 0; start < snapshots.length; start += concurrency) {
       final batch = snapshots.skip(start).take(concurrency);
       final archives = await Future.wait(batch.map((snapshot) async {
-        final match = _incrementalReceipt.firstMatch(snapshot.name!)!;
+        final name = snapshot.name!;
+        final cached = _verifiedDeltas.remove(name);
+        if (cached != null) {
+          _verifiedDeltas[name] = cached;
+          return decodeWebDavBackup(cached);
+        }
+        final match = _incrementalReceipt.firstMatch(name)!;
         final response = await _readFile('$root/${match.group(1)}');
         if (response.statusCode != 200 ||
             sha256.convert(response.data!).toString() != match.group(2)) {
           throw StateError('云端增量备份发生变化，请重试：${snapshot.name}');
         }
-        return decodeWebDavBackup(response.data!);
+        final bytes = response.data!;
+        final archive = decodeWebDavBackup(bytes);
+        if (archive.findFile(webDavFollowChangesFile) != null &&
+            bytes.length <= 64 * 1024) {
+          _verifiedDeltas[name] = Uint8List.fromList(bytes);
+          if (_verifiedDeltas.length > 8) {
+            _verifiedDeltas.remove(_verifiedDeltas.keys.first);
+          }
+        }
+        return archive;
       }));
       for (final archive in archives) {
         merged = mergeWebDavBackups(merged, archive);
@@ -183,14 +235,9 @@ class DAVClient {
         .replaceAll(RegExp(r'\D'), '')
         .padRight(20, '0');
     final path = '$root/backup-add-$timestamp-${const Uuid().v4()}.zip';
-    final result = await client.c.req(client, 'PUT', path, data: data,
-        optionsHandler: (options) {
-      options.headers?['content-type'] = 'application/zip';
-      options.headers?['content-length'] = data.length;
-      options.headers?['If-None-Match'] = '*';
-    });
+    final result = await _put(path, data);
     if (![200, 201, 204].contains(result.statusCode)) {
-      throw StateError('上传增量备份失败（HTTP ${result.statusCode}）');
+      throw WebDavHttpFailure('上传增量备份失败', result.statusCode);
     }
     final verified = await _readFile(path);
     if (verified.statusCode != 200 ||
@@ -203,14 +250,10 @@ class DAVClient {
     // marker body. Truncation/stripping of its body cannot poison future sync.
     // Use one byte for services that do not accept zero-length uploads.
     final receiptPath = '$path.$digest.commit';
-    final committed = await client.c.req(client, 'PUT', receiptPath,
-        data: Uint8List.fromList([49]), optionsHandler: (options) {
-      options.headers?['content-type'] = 'text/plain';
-      options.headers?['content-length'] = 1;
-      options.headers?['If-None-Match'] = '*';
-    });
+    final committed = await _put(receiptPath, Uint8List.fromList([49]),
+        contentType: 'text/plain');
     if (![200, 201, 204].contains(committed.statusCode)) {
-      throw StateError('确认增量备份失败（HTTP ${committed.statusCode}）');
+      throw WebDavHttpFailure('确认增量备份失败', committed.statusCode);
     }
     final confirmation = await _readFile(receiptPath);
     if (confirmation.statusCode != 200) {
@@ -223,8 +266,31 @@ class DAVClient {
   }
 
   Future<Response<List<int>>> _readFile(String path) async {
-    // req() recursively follows 302 without a bound or origin check. Use its
-    // transport directly and handle GET redirects/auth challenges explicitly.
+    final response = await _request<List<int>>('GET', path);
+    if (response.statusCode != 200 && response.statusCode != 404) {
+      throw WebDavHttpFailure('读取云端备份失败', response.statusCode);
+    }
+    return response;
+  }
+
+  Future<Response<String>> _put(String path, Uint8List bytes,
+          {String condition = 'If-None-Match',
+          String validator = '*',
+          String contentType = 'application/zip'}) =>
+      _request<String>('PUT', path, data: bytes, headers: {
+        'content-type': contentType,
+        'content-length': bytes.length,
+        condition: validator,
+      });
+
+  Future<Response<T>> _request<T>(
+    String method,
+    String path, {
+    Object? data,
+    Map<String, dynamic> headers = const {},
+  }) async {
+    // Share bounded digest/basic handling across DAV methods. Only GET can
+    // follow a cross-origin redirect, and then only on an anonymous transport.
     var uri = Uri.parse('${client.uri.replaceFirst(RegExp(r'/+$'), '')}/'
         '${path.replaceFirst(RegExp(r'^/+'), '')}');
     final visited = <Uri>{};
@@ -239,9 +305,9 @@ class DAVClient {
             uri.userInfo.isNotEmpty) {
           throw StateError('读取云端备份失败：无效的重定向地址');
         }
-        final headers = Map<String, dynamic>.from(client.c.options.headers);
+        final requestHeaders = {...client.c.options.headers, ...headers};
         if (!credentialsAllowed) {
-          headers.removeWhere((key, _) => const {
+          requestHeaders.removeWhere((key, _) => const {
                 'authorization',
                 'cookie',
                 'proxy-authorization',
@@ -255,26 +321,28 @@ class DAVClient {
             receiveTimeout: client.c.options.receiveTimeout,
           ));
         }
-        headers['cache-control'] = 'no-cache';
+        requestHeaders['cache-control'] = 'no-cache';
         final transport = credentialsAllowed ? client.c : anonymous!;
-        late Response<List<int>> response;
+        late Response<T> response;
         for (var challenge = 0;; challenge++) {
           final resource = uri.path + (uri.hasQuery ? '?${uri.query}' : '');
           final authorization = credentialsAllowed
-              ? client.auth.authorize('GET', resource)
+              ? client.auth.authorize(method, resource)
               : null;
           if (authorization != null) {
-            headers
+            requestHeaders
                 .removeWhere((key, _) => key.toLowerCase() == 'authorization');
-            headers['authorization'] = authorization;
+            requestHeaders['authorization'] = authorization;
           }
-          response = await transport.requestUri<List<int>>(uri,
+          response = await transport.requestUri<T>(uri,
+              data: data,
               options: Options(
-                  method: 'GET',
-                  responseType: ResponseType.bytes,
+                  method: method,
+                  responseType:
+                      method == 'GET' ? ResponseType.bytes : ResponseType.plain,
                   followRedirects: false,
                   validateStatus: (_) => true,
-                  headers: headers));
+                  headers: requestHeaders));
           if (response.statusCode != 401 ||
               !credentialsAllowed ||
               challenge >= 2) {
@@ -303,13 +371,14 @@ class DAVClient {
             throw StateError('读取云端备份失败：重定向缺少Location');
           }
           final next = uri.resolve(location);
-          if (uri.origin != next.origin) credentialsAllowed = false;
+          if (uri.origin != next.origin) {
+            if (method != 'GET') {
+              throw StateError('WebDAV 请求被重定向到其他服务器');
+            }
+            credentialsAllowed = false;
+          }
           uri = next;
           continue;
-        }
-        // Only an actual GET 404 means absent. Never swallow HTTP failures.
-        if (response.statusCode != 200 && response.statusCode != 404) {
-          throw StateError('读取云端备份失败（HTTP ${response.statusCode}）');
         }
         return response;
       }

@@ -222,7 +222,39 @@ void main() {
     expect(status.title, '测试直播');
   });
 
-  test('抖音关注接口首个响应缺少开播状态时，在访客会话重试后恢复', () async {
+  test('默认关注状态查询去重，跳过占位状态并从网页有效状态恢复', () async {
+    var apiReads = 0;
+    var pageReads = 0;
+    mockHttp((options) {
+      if (options.method == 'HEAD') {
+        return response(options, '', headers: {
+          'set-cookie': ['ttwid=fresh; Path=/'],
+        });
+      }
+      if (options.uri.path == '/webcast/room/web/enter/') {
+        apiReads++;
+        return response(options, {
+          'data': {
+            'data': [{'status': 0}],
+          },
+        });
+      }
+      pageReads++;
+      return response(options,
+          roomPage(roomState.replaceFirst('"status":2,', '')) +
+              roomPage(roomState));
+    });
+    final site = DouyinSite();
+    final statuses = await Future.wait([
+      site.getFollowStatus(roomId: '123'),
+      site.getFollowStatus(roomId: '123'),
+    ]);
+    expect(statuses.every((status) => status.isLive), isTrue);
+    expect(apiReads, 1);
+    expect(pageReads, 1);
+  });
+
+  test('抖音关注接口首个响应没有房间数据时，在访客会话重试后恢复', () async {
     var requests = 0;
     var renewals = 0;
     mockHttp((options) {
@@ -236,9 +268,7 @@ void main() {
       return response(options, {
         'data': {
           'data': [
-            if (attempt == 1)
-              {'title': '缺少状态'}
-            else
+            if (attempt != 1)
               {'status': '2', 'title': '已恢复', 'room_view_stats': 0},
           ],
         },
@@ -286,7 +316,7 @@ void main() {
     expect(cookies, ['ttwid=warm']);
   });
 
-  test('Windows 关注接口持续缺失状态时，以有效房间页确认当前开播状态', () async {
+  test('关注接口缺失状态时，以有效房间页确认当前开播状态', () async {
     var apiReads = 0;
     var pageReads = 0;
     var state = roomState;
@@ -307,7 +337,7 @@ void main() {
       pageReads++;
       return response(options, roomPage(state));
     });
-    final site = DouyinSite(confirmIncompleteFollowStatus: true);
+    final site = DouyinSite();
     final requests = await Future.wait([
       site.getFollowStatus(roomId: '123'),
       site.getFollowStatus(roomId: '123'),
@@ -315,16 +345,17 @@ void main() {
     final status = requests.first;
     expect(status.isLive, isTrue);
     expect(identical(status, requests.last), isTrue);
-    expect(apiReads, 2);
+    expect(apiReads, 1);
     expect(pageReads, 1);
     state = roomState.replaceFirst('"status":2', '"status":4');
     expect((await site.getFollowStatus(roomId: '123')).isLive, isFalse);
     expect(pageReads, 2);
+    expect(pageReads, 2);
+    state = roomState.replaceFirst('"status":2', '"status":0');
     await expectLater(
-      DouyinSite().getFollowStatus(roomId: '123'),
+      site.getFollowStatus(roomId: '123'),
       throwsA(isA<CoreError>().having((e) => e.kind, 'kind', CoreErrorKind.parse)),
     );
-    expect(pageReads, 2);
   });
 
   test('明确的请求错误不重复整个房间加载流程', () async {

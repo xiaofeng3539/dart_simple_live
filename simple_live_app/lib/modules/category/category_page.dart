@@ -1,4 +1,5 @@
 import 'package:simple_live_app/widgets/app_top_bar.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
@@ -12,6 +13,12 @@ class CategoryPage extends GetView<CategoryController> {
 
   @override
   Widget build(BuildContext context) {
+    final platforms = TabBarView(
+      controller: controller.tabController,
+      children:
+          Sites.supportSites.map((site) => CategoryListView(site.id)).toList(),
+    );
+    final scrollBehavior = ScrollConfiguration.of(context);
     return Scaffold(
       appBar: appTopBar(
         context,
@@ -53,16 +60,15 @@ class CategoryPage extends GetView<CategoryController> {
           indicatorSize: TabBarIndicatorSize.label,
         ),
       ),
-      body: TabBarView(
-        controller: controller.tabController,
-        children: Sites.supportSites
-            .map(
-              (e) => CategoryListView(
-                e.id,
-              ),
+      body: Theme.of(context).platform == TargetPlatform.windows
+          ? ScrollConfiguration(
+              behavior: scrollBehavior.copyWith(dragDevices: {
+                ...scrollBehavior.dragDevices,
+                PointerDeviceKind.mouse,
+              }),
+              child: platforms,
             )
-            .toList(),
-      ),
+          : platforms,
     );
   }
 }

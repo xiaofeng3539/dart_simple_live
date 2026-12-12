@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:simple_live_app/modules/sync/remote_sync/webdav/webdav_client.dart';
+import 'package:simple_live_app/modules/sync/remote_sync/webdav/webdav_follow_changes.dart';
 import 'webdav_merge_upload_test.dart' as fixture;
 
 void main() {
@@ -176,7 +177,7 @@ void main() {
       final count = files.length;
       uploadHeaders.clear();
       baseWrites = 0;
-      await client.backup(incoming);
+      expect(await client.backup(incoming), isFalse);
       expect(uploadHeaders, isEmpty);
       expect(baseWrites, 0);
       expect(files.length, count);
@@ -228,6 +229,77 @@ void main() {
     } finally {
       other.client.c.close(force: true);
     }
+  });
+
+  test('空云端并发首次上传即使服务忽略条件写入也保留两台设备的数据', () async {
+    files.clear();
+    final other = DAVClient('http://127.0.0.1:${server.port}/dav/', '', '');
+    try {
+      Uint8List local(String id) => fixture.zip({
+            fixture.follows: fixture.data([fixture.user(id, id)]),
+            webDavFollowChangesFile: {'data': <String, dynamic>{}},
+          });
+      final first = local('huya_1');
+      await Future.wait([client.backup(first), other.backup(local('huya_2'))]);
+      expect(baseWrites, 0);
+      expect(files.length, 4);
+      final restored = Uint8List.fromList(await client.recovery());
+      expect(fixture.rows(restored, fixture.follows).map((row) => row['id']),
+          unorderedEquals(['huya_1', 'huya_2']));
+      expect(await client.backup(first), isFalse);
+      expect(files.length, 4);
+    } finally {
+      other.client.c.close(force: true);
+    }
+  });
+
+  test('无 ETag 只上传变化，较旧的新增不能撤销删除或回滚标签排序', () async {
+    final old = fixture.user('huya_1', '旧关注');
+    final changed = fixture.user('huya_2', '新关注', tag: '新分组');
+    final newestTag = fixture.tag('t2', '新分组', ['huya_2']);
+    final otherTag = fixture.tag('t1', '保留标签', []);
+    files['backup.zip'] = fixture.zip({
+      fixture.follows: fixture.data([old]),
+      fixture.tags: fixture.data([otherTag]),
+    });
+
+    await client.backup(fixture.zip({
+      fixture.follows: fixture.data([changed]),
+      fixture.tags: fixture.data([newestTag, otherTag]),
+      webDavFollowChangesFile: {
+        'data': {
+          'follow/huya_1': [20, 'windows', null],
+          'follow/huya_2': [20, 'windows', changed],
+          'tag/t2': [20, 'windows', newestTag],
+          'order': [
+            20,
+            'windows',
+            ['t2', 't1']
+          ],
+        },
+      },
+    }));
+    final uploaded = files.entries.singleWhere(
+        (e) => e.key.startsWith('backup-add-') && e.key.endsWith('.zip'));
+    expect(fixture.rows(Uint8List.fromList(uploaded.value), fixture.tags),
+        [newestTag]);
+    await client.backup(fixture.zip({
+      fixture.follows: fixture.data([old]),
+      webDavFollowChangesFile: {
+        'data': {
+          'follow/huya_1': [10, 'android', old],
+          'order': [
+            10,
+            'android',
+            ['t1', 't2']
+          ],
+        },
+      },
+    }));
+    expect(files.length, 3);
+    final restored = Uint8List.fromList(await client.recovery());
+    expect(fixture.rows(restored, fixture.follows), [changed]);
+    expect(fixture.rows(restored, fixture.tags), [newestTag, otherTag]);
   });
 
   test('上传失败或列目录失败不能显示成功，也不修改原备份', () async {

@@ -51,8 +51,7 @@ class _RemoteSyncWebDAVConfigPageState
             onPressed: () {
               Utils.showInformationHelpDialog(
                 content: [
-                  const Text(
-                      "上传保留云端已有关注，下载保留本机已有关注；仅补充目的端未关注的主播，不覆盖已有关注、标签或排序。\n"),
+                  const Text("登录后，启动时自动拉取，关注、标签和排序变更后自动上传。也可以手动上传或下载。\n"),
                   const Text(
                       "WebDAV 服务器地址请以 http:// 或 https:// 开头，如坚果云(点击复制)："),
                   Padding(
@@ -83,7 +82,7 @@ class _RemoteSyncWebDAVConfigPageState
                   NoneBorderCircularTextField(
                     editingController: _urlController,
                     labelText: "WebDAV服务器地址",
-                    hintText: "请以http:// 或 http:// 开头",
+                    hintText: "请以 https:// 或 http:// 开头",
                     prefixIcon: const Icon(Icons.public),
                     trailing: InkWell(
                       child: const Icon(

@@ -18,6 +18,7 @@ import 'package:simple_live_app/modules/follow_user/follow_user_controller.dart'
 import 'package:simple_live_app/modules/follow_user/follow_user_page.dart';
 import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/follow_service.dart';
+import 'package:simple_live_app/services/follow_refresh_scheduler.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_app/services/network_status_service.dart';
 import 'package:simple_live_app/widgets/follow_user_item.dart';
@@ -40,10 +41,6 @@ class _TestStorage extends LocalStorageService {
 
 class _TestService extends FollowService {
   bool mobile = false;
-  bool windows = false;
-
-  @override
-  bool get isWindowsPlatform => windows;
 
   @override
   bool get isMobilePlatform => mobile;
@@ -116,6 +113,7 @@ class _StubBatchSite extends LiveSite {
 class _WidgetFollowService extends FollowService {
   int loadDataCalls = 0;
   int manualCalls = 0;
+  int initialCalls = 0;
   Completer<FollowRefreshSummary>? gate;
 
   @override
@@ -128,8 +126,12 @@ class _WidgetFollowService extends FollowService {
   }
 
   @override
-  Future<FollowRefreshSummary> refreshManual({bool showErrorToast = true}) async {
+  Future<FollowRefreshSummary> refreshManual({
+    bool showErrorToast = true,
+    bool initial = false,
+  }) async {
     manualCalls++;
+    if (initial) initialCalls++;
     updating.value = true;
     try {
       await loadData(updateStatus: true);
@@ -214,6 +216,35 @@ void main() {
     });
   });
 
+  test('重写快照时不会延长抖音失败房间的缓存有效期', () {
+    final observed = DateTime(2026, 12, 12, 10);
+    final users = [
+      _user('douyin', '100', status: 2),
+      _user('douyin', '200', status: 1),
+      _user('huya', '300', status: 2),
+    ];
+    final now = observed.add(const Duration(hours: 1, minutes: 59));
+    final snapshot = encodeFollowStatusSnapshot(users, now: now,
+        douyinObservations: {
+          'douyin_100': observed,
+          'douyin_200': now,
+        });
+    expect(decodeFollowStatusSnapshot(snapshot, now: now).keys,
+        containsAll(['douyin_100', 'douyin_200', 'huya_300']));
+    final later = now.add(const Duration(minutes: 2));
+    expect(decodeFollowStatusSnapshot(snapshot, now: later).keys,
+        unorderedEquals(['douyin_200', 'huya_300']));
+    expect(
+        decodeFollowStatusSnapshot({
+          'updatedAt': now.millisecondsSinceEpoch,
+          'items': {
+            'douyin_100': {'s': 2, 'at': 9223372036854775807},
+            'douyin_200': {'s': 1},
+          },
+        }, now: now).keys,
+        ['douyin_200']);
+  });
+
   group('FollowService.refreshManual 状态锁、故障隔离与连续刷新', () {
     late Directory dir;
     late DBService db;
@@ -256,6 +287,43 @@ void main() {
     });
 
     for (final mobile in [false, true]) {
+      test('首开大量抖音状态并发有界，超时不阻断其余主播 (mobile=$mobile)', () async {
+        (service as _TestService).mobile = mobile;
+        final toasts = <String>[];
+        service
+          ..onRefreshToast = toasts.add
+          ..douyinPacingDelay = Duration.zero
+          ..compensationBackoffSteps = [Duration.zero];
+        final douyin = _StubFollowSite(id: 'douyin', name: '抖音直播');
+        Sites.allSites['douyin'] =
+            Site(id: 'douyin', name: '抖音直播', logo: '', liveSite: douyin);
+        var active = 0;
+        var peak = 0;
+        for (var i = 0; i < 30; i++) {
+          final id = '$i';
+          await db.addFollow(_user('douyin', id));
+          douyin.handlers[id] = () async {
+            active++;
+            if (active > peak) peak = active;
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+            active--;
+            if (i < 6 && douyin.roomRequestCounts[id] == 1) {
+              throw TimeoutException('status timeout');
+            }
+            return LiveFollowStatus(isLive: i.isEven, needsDetailFallback: false);
+          };
+        }
+        final startup = service.refreshManual(initial: true);
+        expect(identical(startup, service.refreshManual()), isTrue);
+        final summary = await startup;
+        expect(summary.succeededUsers, 30);
+        expect(service.liveList.length, 15);
+        expect(service.notLiveList.length, 15);
+        expect(douyin.requestCount, 36);
+        expect(peak, 2);
+        expect(toasts, isEmpty);
+      });
+
       test('首次关注刷新重试不完整的抖音响应，持续异常才提示 (mobile=$mobile)', () async {
         (service as _TestService).mobile = mobile;
         final toasts = <String>[];
@@ -287,13 +355,12 @@ void main() {
             throw CoreError('抖音房间未返回直播状态', kind: CoreErrorKind.parse);
         await service.refreshManual();
         expect(douyin.requestCount, 4);
-        expect(toasts, ['抖音直播数据解析异常，其余平台已更新']);
+        expect(toasts, ['抖音关注开播状态暂无法确认']);
         expect(service.notLiveList.any((item) => item.roomId == '123'), isTrue);
       });
     }
 
-    test('Windows 抖音只提示一次未确认状态，恢复后可提示新的故障', () async {
-      (service as _TestService).windows = true;
+    test('首开保留有效状态而不干扰观看，手动确认的故障只提示一次', () async {
       final toasts = <String>[];
       service
         ..onRefreshToast = toasts.add
@@ -307,9 +374,11 @@ void main() {
       Sites.allSites['douyin'] =
           Site(id: 'douyin', name: '抖音直播', logo: '', liveSite: douyin);
       await db.addFollow(_user('douyin', '123', status: 2));
+      expect((await service.refreshManual(initial: true)).hasErrors, isTrue);
+      expect(toasts, isEmpty);
       expect((await service.refreshManual()).hasErrors, isTrue);
       expect((await service.refreshManual()).hasErrors, isTrue);
-      expect(toasts, ['部分抖音关注房间的开播状态暂无法确认']);
+      expect(toasts, ['抖音关注开播状态暂无法确认']);
       expect(service.liveList.single.roomId, '123');
       valid = true;
       expect((await service.refreshManual()).hasErrors, isFalse);
@@ -355,6 +424,32 @@ void main() {
       expect(douyin.roomRequestCounts['234'], 1);
       expect(douyu.requestCount, 1);
       expect(toasts, hasLength(1));
+    });
+
+    test('断网冷启动保留抖音有效缓存，切换移动网络只补查待确认房间', () async {
+      final network = Get.put(NetworkStatusService());
+      network.handleResultsForTest([ConnectivityResult.none]);
+      (service as _TestService).listenForNetworkRecovery();
+      final toasts = <String>[];
+      service.onRefreshToast = toasts.add;
+      final douyin = _StubFollowSite(id: 'douyin', name: '抖音直播');
+      Sites.allSites['douyin'] =
+          Site(id: 'douyin', name: '抖音直播', logo: '', liveSite: douyin);
+      await db.addFollow(_user('douyin', '123', status: 2));
+      await db.addFollow(_user('douyin', '234'));
+
+      await service.refreshManual(initial: true);
+      expect(douyin.requestCount, 0);
+      expect(service.liveList.single.roomId, '123');
+      expect(service.notLiveList, isEmpty);
+      expect(toasts, isEmpty);
+
+      final recovered = service.updatedListStream.firstWhere(
+          (_) => service.notLiveList.map((item) => item.roomId).toSet().length == 2);
+      network.handleResultsForTest([ConnectivityResult.mobile]);
+      await recovered.timeout(const Duration(seconds: 4));
+      expect(douyin.roomRequestCounts, {'123': 1, '234': 1});
+      expect(toasts, isEmpty);
     });
 
     test('手动刷新强制实时请求更新开播/下播状态，并合并重复并发点击', () async {
@@ -774,6 +869,7 @@ void main() {
       final button = find.byType(RotatingRefreshButton);
       expect(button, findsOneWidget);
       expect(service.manualCalls, 1, reason: '首开仍需刷新一次');
+      expect(service.initialCalls, 1, reason: '挂载页面使用首开刷新策略');
       expect(find.byType(RefreshProgressIndicator), findsNothing);
       expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(tester.getTopLeft(button).dy, lessThan(56));
@@ -805,6 +901,7 @@ void main() {
       await tester.tap(button);
       await tester.pumpAndSettle();
       expect(service.manualCalls, 2);
+      expect(service.initialCalls, 1, reason: '用户点击仍是手动刷新');
     }, variant: TargetPlatformVariant({
       TargetPlatform.windows,
       TargetPlatform.android,

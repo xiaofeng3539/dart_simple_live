@@ -70,9 +70,6 @@ class _Page extends LiveRoomPage {
       child: input
           ? const TextField(key: ValueKey('chat-input'))
           : const SizedBox());
-  @override
-  Widget buildBottomActions(BuildContext context) =>
-      const SizedBox(key: ValueKey('bottom-toolbar'), height: 48);
 }
 
 class _ActionPage extends _Page {
