@@ -380,9 +380,9 @@ class RemoteSyncRoomController extends BaseController {
       } else if (biliProvided || webdavProvided) {
         _showToast('账号配置已是最新');
       }
-    } catch (e) {
-      _showToast("同步失败:$e");
-      Log.logPrint(e);
+    } catch (_) {
+      _showToast('账号配置同步失败');
+      Log.w('远程同步账号配置处理失败');
     }
   }
 

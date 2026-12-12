@@ -28,7 +28,10 @@ class Sites {
       id: Constant.kDouyin,
       logo: "assets/images/douyin.png",
       name: "抖音直播",
-      liveSite: DouyinSite(strictQuality: Platform.isWindows),
+      liveSite: DouyinSite(
+        strictQuality: Platform.isWindows,
+        confirmIncompleteFollowStatus: Platform.isWindows,
+      ),
     ),
   };
 

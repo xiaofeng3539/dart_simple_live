@@ -32,9 +32,13 @@ class DouyinDetailTrace {
 }
 
 class DouyinSite implements LiveSite {
-  DouyinSite({this.strictQuality = false});
+  DouyinSite({
+    this.strictQuality = false,
+    this.confirmIncompleteFollowStatus = false,
+  });
 
   final bool strictQuality;
+  final bool confirmIncompleteFollowStatus;
 
   Duration apiDetailBudget = const Duration(seconds: 6);
   Duration htmlHedgeDelay = const Duration(milliseconds: 1800);
@@ -899,6 +903,7 @@ class DouyinSite implements LiveSite {
     String webRid, {
     bool reuseSession = false,
     CancelToken? cancel,
+    bool statusOnly = false,
   }) async {
     Future<Map> load(String cookie) async {
       final result = await HttpClient.instance.getTextBounded(
@@ -916,14 +921,15 @@ class DouyinSite implements LiveSite {
         totalTimeout: htmlDetailBudget,
         cancel: cancel,
       );
-      return _parseRoomPage(result);
+      return _parseRoomPage(result, statusOnly: statusOnly);
     }
     if (reuseSession) {
       final session = await getRequestHeaders();
       try {
         return await load(session['cookie'] as String);
       } catch (error) {
-        if (cancel?.isCancelled == true ||
+        if (statusOnly ||
+            cancel?.isCancelled == true ||
             (error is CoreError &&
                 error.kind != CoreErrorKind.parse &&
                 error.kind != CoreErrorKind.auth)) {
@@ -957,7 +963,7 @@ class DouyinSite implements LiveSite {
     return false;
   }
 
-  Map _parseRoomPage(String result) {
+  Map _parseRoomPage(String result, {bool statusOnly = false}) {
     // 先解码脚本中的 JSON 字符串，避免手动反转义破坏标题等字段。
     final matches = RegExp(
       r'self\.__(?:next|pace)_f\.push\(\s*\[\s*\d+\s*,\s*("(?:\\.|[^"\\])*")\s*\]\s*\)',
@@ -997,7 +1003,7 @@ class DouyinSite implements LiveSite {
             final store = state is Map ? state['roomStore'] : null;
             final info = store is Map ? store['roomInfo'] : null;
             if (info is Map && info['room'] is Map) {
-              _resolveWebStreamData(info, chunks);
+              if (!statusOnly) _resolveWebStreamData(info, chunks);
               return state as Map;
             }
             break;
@@ -1009,7 +1015,9 @@ class DouyinSite implements LiveSite {
       }
     }
     if (_isChallengePage(result)) {
-      _htmlChallengeCooldownUntil = clock().add(htmlChallengeCooldown);
+      if (!statusOnly) {
+        _htmlChallengeCooldownUntil = clock().add(htmlChallengeCooldown);
+      }
       throw CoreError('抖音网页触发风控校验', kind: CoreErrorKind.rateLimit);
     }
     throw CoreError('抖音网页未返回有效直播间数据，可能需要验证或页面结构已变化',
@@ -1815,7 +1823,40 @@ class DouyinSite implements LiveSite {
       );
 
   @override
-  Future<LiveFollowStatus> getFollowStatus({required String roomId}) async {
+  Future<LiveFollowStatus> getFollowStatus({required String roomId}) =>
+      confirmIncompleteFollowStatus
+          ? _followRequests.run(
+              jsonEncode([cookie, roomId]), () => _readFollowStatus(roomId))
+          : _readFollowStatus(roomId);
+
+  final _followRequests = InFlightRequests<LiveFollowStatus>();
+
+  Future<LiveFollowStatus> _confirmFollowStatusOnPage(
+    String webRid,
+    CancelToken cancel,
+  ) async {
+    final state = await _getRoomDataByHtml(
+      webRid,
+      reuseSession: true,
+      statusOnly: true,
+      cancel: cancel,
+    );
+    final info = state['roomStore']['roomInfo'] as Map;
+    final room = info['room'] as Map;
+    final status = int.tryParse(room['status']?.toString() ?? '');
+    if (status == null) {
+      throw CoreError('抖音房间页未返回开播状态', kind: CoreErrorKind.parse);
+    }
+    return _buildFollowStatusFromRoom(
+      webRid: webRid,
+      isLive: status == 2,
+      room: room,
+      webPartition: douyinWebPartition(room, info),
+      context: info,
+    );
+  }
+
+  Future<LiveFollowStatus> _readFollowStatus(String roomId) async {
     if (runtimeType != DouyinSite) {
       return _followStatusFromDetail(await getRoomDetail(roomId: roomId));
     }
@@ -1854,15 +1895,30 @@ class DouyinSite implements LiveSite {
         ),
       );
     } on CoreError catch (error, stack) {
+      final confirmWithPage =
+          confirmIncompleteFollowStatus && error.kind == CoreErrorKind.parse;
       if (error.kind != CoreErrorKind.connection &&
-          error.kind != CoreErrorKind.timeout) rethrow;
+          error.kind != CoreErrorKind.timeout &&
+          !confirmWithPage) rethrow;
       apiCancel.cancel('douyin_follow_api_aborted');
       final cancel = CancelToken();
       try {
+        if (confirmWithPage) {
+          return await _confirmFollowStatusOnPage(webRid, cancel)
+              .timeout(htmlDetailBudget);
+        }
         final detail = await _getRoomDetailByWebRidHtml(
           webRid, reuseSession: true, cancel: cancel,
         ).timeout(htmlDetailBudget);
         return _followStatusFromDetail(detail);
+      } on TimeoutException catch (timeout, timeoutStack) {
+        if (confirmWithPage) Error.throwWithStackTrace(timeout, timeoutStack);
+        Error.throwWithStackTrace(error, stack);
+      } on CoreError catch (pageError, pageStack) {
+        if (confirmWithPage && pageError.kind != CoreErrorKind.parse) {
+          Error.throwWithStackTrace(pageError, pageStack);
+        }
+        Error.throwWithStackTrace(error, stack);
       } catch (_) {
         Error.throwWithStackTrace(error, stack);
       } finally {

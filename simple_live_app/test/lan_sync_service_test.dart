@@ -4,8 +4,10 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:hive/hive.dart';
+import 'package:shelf/shelf.dart' as shelf;
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
+import 'package:simple_live_app/app/log.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
 import 'package:simple_live_app/models/db/history.dart';
@@ -282,6 +284,27 @@ void main() {
       Get.reset();
       await Hive.close();
       await directory.delete(recursive: true);
+    });
+
+    test('账号同步错误响应和调试日志不包含原始凭证', () async {
+      const marker = 'sync-test-credential-marker';
+      final handler = _TestSyncService().buildSyncRouter().call;
+      Log.debugLogs.clear();
+      addTearDown(Log.debugLogs.clear);
+
+      final malformed = await handler(shelf.Request(
+        'POST',
+        Uri.parse('http://localhost/sync/account/bilibili'),
+        body: '{"cookie":"$marker"',
+      ));
+      final response = await malformed.readAsString();
+      expect(jsonDecode(response)['status'], isFalse);
+      expect(response, isNot(contains(marker)));
+
+      await storage.setValue(LocalStorageService.kBilibiliCookie, marker);
+      expect(storage.getValue(LocalStorageService.kBilibiliCookie, ''), marker);
+      expect(Log.debugLogs.map((entry) => entry.content).join('\n'),
+          isNot(contains(marker)));
     });
 
     test('SyncService 真路由接收并导出 WebDAV 账号凭据与自动同步开关', () async {

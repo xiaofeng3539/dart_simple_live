@@ -227,6 +227,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
   Timer? _foregroundDebounceTimer;
   Timer? _douyinRecoveryTimer;
   final _douyinRecoveryIds = <String>{};
+  String? _lastWindowsDouyinToast;
   Timer? _filterFlushTimer;
   DateTime? _lastRefreshCompletedAt;
   DateTime? _lastFilterFlushAt;
@@ -268,6 +269,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
   DateTime Function() clock = DateTime.now;
 
   bool get isMobilePlatform => Platform.isAndroid || Platform.isIOS;
+  bool get isWindowsPlatform => Platform.isWindows;
 
   // A reload invalidates every outstanding response, including reloads without I/O.
   int _refreshRevision = 0;
@@ -571,7 +573,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
           !_closed &&
           !summary.cancelled &&
           summary.hasErrors) {
-        _showRefreshToast(summary.buildErrorToast());
+        _showRefreshToast(_manualRefreshToast(summary));
       }
       return summary;
     } catch (error, stackTrace) {
@@ -586,6 +588,27 @@ class FollowService extends GetxService with WidgetsBindingObserver {
         updating.value = false;
       }
     }
+  }
+
+  String? _manualRefreshToast(FollowRefreshSummary summary) {
+    final message = summary.buildErrorToast();
+    if (!isWindowsPlatform || message == null) return message;
+    // Keep the ordinary summary when any other platform also failed.
+    final failures = summary.siteStats.values.where((stats) => stats.failed > 0);
+    if (failures.length != 1 || failures.single.siteId != Constant.kDouyin) {
+      return message;
+    }
+    final stats = failures.single;
+    final parseOnly = stats.hasParseError &&
+        !stats.hasNetworkError &&
+        !stats.hasRateLimitError &&
+        !stats.hasNativeLibraryError &&
+        !stats.hasAuthError &&
+        !stats.hasInvalidEndpointError;
+    final alert = parseOnly ? '部分抖音关注房间的开播状态暂无法确认' : message;
+    if (alert == _lastWindowsDouyinToast) return null;
+    _lastWindowsDouyinToast = alert;
+    return alert;
   }
 
   Future<void> loadData({bool updateStatus = true}) async {
@@ -953,6 +976,15 @@ class FollowService extends GetxService with WidgetsBindingObserver {
         siteStats.values.fold<int>(0, (sum, entry) => sum + entry.succeeded);
     final failedUsers =
         siteStats.values.fold<int>(0, (sum, entry) => sum + entry.failed);
+    final douyin = siteStats[Constant.kDouyin];
+    if (isWindowsPlatform && douyin != null) {
+      cancelled = cancelled || _closed || revision != _refreshRevision;
+      if (!cancelled &&
+          douyin.succeeded == douyin.total &&
+          (rooms == null || _douyinRecoveryIds.isEmpty)) {
+        _lastWindowsDouyinToast = null;
+      }
+    }
     return FollowRefreshSummary(
       totalUsers: totalUsers,
       succeededUsers: succeededUsers,

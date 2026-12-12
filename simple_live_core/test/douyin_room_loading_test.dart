@@ -286,6 +286,47 @@ void main() {
     expect(cookies, ['ttwid=warm']);
   });
 
+  test('Windows 关注接口持续缺失状态时，以有效房间页确认当前开播状态', () async {
+    var apiReads = 0;
+    var pageReads = 0;
+    var state = roomState;
+    mockHttp((options) {
+      if (options.method == 'HEAD') {
+        return response(options, '', headers: {
+          'set-cookie': ['ttwid=fresh; Path=/'],
+        });
+      }
+      if (options.uri.path == '/webcast/room/web/enter/') {
+        apiReads++;
+        return response(options, {
+          'data': {
+            'data': [{'title': '未附开播状态'}],
+          },
+        });
+      }
+      pageReads++;
+      return response(options, roomPage(state));
+    });
+    final site = DouyinSite(confirmIncompleteFollowStatus: true);
+    final requests = await Future.wait([
+      site.getFollowStatus(roomId: '123'),
+      site.getFollowStatus(roomId: '123'),
+    ]);
+    final status = requests.first;
+    expect(status.isLive, isTrue);
+    expect(identical(status, requests.last), isTrue);
+    expect(apiReads, 2);
+    expect(pageReads, 1);
+    state = roomState.replaceFirst('"status":2', '"status":4');
+    expect((await site.getFollowStatus(roomId: '123')).isLive, isFalse);
+    expect(pageReads, 2);
+    await expectLater(
+      DouyinSite().getFollowStatus(roomId: '123'),
+      throwsA(isA<CoreError>().having((e) => e.kind, 'kind', CoreErrorKind.parse)),
+    );
+    expect(pageReads, 2);
+  });
+
   test('明确的请求错误不重复整个房间加载流程', () async {
     final site = _PermanentFailureSite();
     await expectLater(

@@ -241,7 +241,7 @@ class LocalStorageService extends GetxService {
   T getValue<T>(dynamic key, T defaultValue) {
     try {
       var value = settingsBox.get(key, defaultValue: defaultValue) as T;
-      Log.d("Get LocalStorage：$key\r\n$value");
+      Log.d("Get LocalStorage：$key\r\n${_valueForLog(key, value)}");
       return value;
     } catch (e) {
       Log.logPrint(e);
@@ -250,9 +250,14 @@ class LocalStorageService extends GetxService {
   }
 
   Future setValue<T>(dynamic key, T value) async {
-    Log.d("Set LocalStorage：$key\r\n$value");
+    Log.d("Set LocalStorage：$key\r\n${_valueForLog(key, value)}");
     return await settingsBox.put(key, value);
   }
+
+  static Object? _valueForLog(dynamic key, Object? value) =>
+      key == kBilibiliCookie || key == kDouyinCookie || key == kWebDAVPassword
+          ? '<REDACTED>'
+          : value;
 
   Future removeValue<T>(dynamic key) async {
     Log.d("Remove LocalStorage：$key");

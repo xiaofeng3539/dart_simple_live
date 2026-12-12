@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/category/category_controller.dart';
+import 'package:simple_live_app/modules/category/category_list_controller.dart';
 import 'package:simple_live_app/modules/category/category_list_view.dart';
 
 class CategoryPage extends GetView<CategoryController> {
@@ -19,23 +20,34 @@ class CategoryPage extends GetView<CategoryController> {
           controller: controller.tabController,
           padding: EdgeInsets.zero,
           tabAlignment: TabAlignment.center,
-          tabs: Sites.supportSites
-              .map(
-                (e) => Tab(
-                  //text: e.name,
-                  child: Row(
-                    children: [
-                      Image.asset(
-                        e.logo,
-                        width: 24,
+          tabs: Sites.supportSites.map(
+            (e) {
+              final list = Get.find<CategoryListController>(tag: e.id);
+              return Tab(
+                child: Row(
+                  children: [
+                    SizedBox.square(
+                      dimension: 24,
+                      child: Obx(
+                        () => list.refreshing.value
+                            ? Tooltip(
+                                message: '正在刷新分类',
+                                child: Semantics(
+                                  liveRegion: true,
+                                  label: '${e.name}正在刷新分类',
+                                  child: const Icon(Icons.sync, size: 18),
+                                ),
+                              )
+                            : Image.asset(e.logo),
                       ),
-                      AppStyle.hGap8,
-                      Text(e.name),
-                    ],
-                  ),
+                    ),
+                    AppStyle.hGap8,
+                    Text(e.name),
+                  ],
                 ),
-              )
-              .toList(),
+              );
+            },
+          ).toList(),
           labelPadding: AppStyle.edgeInsetsH20,
           isScrollable: true,
           indicatorSize: TabBarIndicatorSize.label,

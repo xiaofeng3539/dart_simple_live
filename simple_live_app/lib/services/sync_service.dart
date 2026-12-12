@@ -634,7 +634,6 @@ class SyncService extends GetxService {
   Future<shelf.Response> _syncBiliAccountReuqest(shelf.Request request) async {
     try {
       var body = await request.readAsString();
-      Log.d('_syncBiliAccountReuqest: $body');
       var jsonBody = json.decode(body);
       var cookie = jsonBody['cookie'];
       var updated = false;
@@ -653,10 +652,10 @@ class SyncService extends GetxService {
         'message': 'success',
         'updated': updated,
       });
-    } catch (e) {
+    } catch (_) {
       return toJsonResponse({
         'status': false,
-        'message': e.toString(),
+        'message': '哔哩哔哩账号同步失败',
       });
     }
   }
@@ -666,7 +665,6 @@ class SyncService extends GetxService {
       shelf.Request request) async {
     try {
       var body = await request.readAsString();
-      Log.d('_syncWebDavAccountRequest: $body');
       var jsonBody = json.decode(body);
       final payload = WebDavAccountPayload.fromJson(jsonBody);
       if (payload == null) {
@@ -682,10 +680,10 @@ class SyncService extends GetxService {
         'message': 'success',
         'updated': updated,
       });
-    } catch (e) {
+    } catch (_) {
       return toJsonResponse({
         'status': false,
-        'message': e.toString(),
+        'message': 'WebDAV 账号同步失败',
       });
     }
   }

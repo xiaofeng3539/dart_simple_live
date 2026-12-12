@@ -217,8 +217,8 @@ class SignalRService {
             );
           }
       }
-    } catch (error) {
-      Log.logPrint(error);
+    } catch (_) {
+      Log.w('远程同步收到无法处理的消息');
     }
   }
 

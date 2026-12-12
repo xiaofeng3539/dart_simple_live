@@ -40,6 +40,10 @@ class _TestStorage extends LocalStorageService {
 
 class _TestService extends FollowService {
   bool mobile = false;
+  bool windows = false;
+
+  @override
+  bool get isWindowsPlatform => windows;
 
   @override
   bool get isMobilePlatform => mobile;
@@ -287,6 +291,32 @@ void main() {
         expect(service.notLiveList.any((item) => item.roomId == '123'), isTrue);
       });
     }
+
+    test('Windows 抖音只提示一次未确认状态，恢复后可提示新的故障', () async {
+      (service as _TestService).windows = true;
+      final toasts = <String>[];
+      service
+        ..onRefreshToast = toasts.add
+        ..compensationMaxRounds = 0;
+      final douyin = _StubFollowSite(id: 'douyin', name: '抖音直播');
+      var valid = false;
+      douyin.handlers['123'] = () async {
+        if (!valid) throw CoreError('缺少状态', kind: CoreErrorKind.parse);
+        return const LiveFollowStatus(isLive: true, needsDetailFallback: false);
+      };
+      Sites.allSites['douyin'] =
+          Site(id: 'douyin', name: '抖音直播', logo: '', liveSite: douyin);
+      await db.addFollow(_user('douyin', '123', status: 2));
+      expect((await service.refreshManual()).hasErrors, isTrue);
+      expect((await service.refreshManual()).hasErrors, isTrue);
+      expect(toasts, ['部分抖音关注房间的开播状态暂无法确认']);
+      expect(service.liveList.single.roomId, '123');
+      valid = true;
+      expect((await service.refreshManual()).hasErrors, isFalse);
+      valid = false;
+      expect((await service.refreshManual()).hasErrors, isTrue);
+      expect(toasts, hasLength(2));
+    });
 
     test('抖音超时后保留缓存，断网恢复只补查失败房间并更新状态', () async {
       final network = Get.put(NetworkStatusService());
