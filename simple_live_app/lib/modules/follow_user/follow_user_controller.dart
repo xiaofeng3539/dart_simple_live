@@ -1,6 +1,7 @@
 // ignore_for_file: invalid_use_of_protected_member
 
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -61,6 +62,7 @@ class FollowUserController extends BasePageController<FollowUser> {
     );
     onUpdatedListStream =
         FollowService.instance.updatedListStream.listen((event) {
+      updateTagList();
       filterData();
     });
     super.onInit();
@@ -127,13 +129,10 @@ class FollowUserController extends BasePageController<FollowUser> {
   }
 
   void updateTagList() {
-    userTagList.assignAll(FollowService.instance.followTagList);
-    tagList.value = tagList.take(3).toList();
-    for (var i in userTagList) {
-      if (!tagList.contains(i)) {
-        tagList.add(i);
-      }
-    }
+    final tags = FollowService.instance.followTagList;
+    if (listEquals(userTagList, tags)) return;
+    userTagList.assignAll(tags);
+    tagList.assignAll([...tagList.take(3), ...tags]);
   }
 
   void filterData() {

@@ -216,7 +216,7 @@ void main() {
     });
   });
 
-  test('重写快照时不会延长抖音失败房间的缓存有效期', () {
+  test('重写快照时不会延长失败房间的缓存有效期', () {
     final observed = DateTime(2026, 12, 12, 10);
     final users = [
       _user('douyin', '100', status: 2),
@@ -225,15 +225,16 @@ void main() {
     ];
     final now = observed.add(const Duration(hours: 1, minutes: 59));
     final snapshot = encodeFollowStatusSnapshot(users, now: now,
-        douyinObservations: {
+        observations: {
           'douyin_100': observed,
           'douyin_200': now,
+          'huya_300': observed,
         });
     expect(decodeFollowStatusSnapshot(snapshot, now: now).keys,
         containsAll(['douyin_100', 'douyin_200', 'huya_300']));
     final later = now.add(const Duration(minutes: 2));
     expect(decodeFollowStatusSnapshot(snapshot, now: later).keys,
-        unorderedEquals(['douyin_200', 'huya_300']));
+        unorderedEquals(['douyin_200']));
     expect(
         decodeFollowStatusSnapshot({
           'updatedAt': now.millisecondsSinceEpoch,

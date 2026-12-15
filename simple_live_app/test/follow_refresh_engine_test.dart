@@ -76,6 +76,9 @@ class _BatchBiliSite extends LiveSite {
   final List<String> singleFallbackRooms = [];
   int detailCalls = 0;
   final Set<String> omitInBatch = {};
+  Duration Function(List<String>)? batchDelay;
+  Future<void> Function(List<String>)? beforeBatchResponse;
+  Duration singleDelay = Duration.zero;
 
   @override
   bool get supportsFollowStatusBatch => true;
@@ -85,6 +88,9 @@ class _BatchBiliSite extends LiveSite {
     required List<String> roomIds,
   }) async {
     batchChunks.add(List<String>.from(roomIds));
+    await beforeBatchResponse?.call(roomIds);
+    final delay = batchDelay?.call(roomIds) ?? Duration.zero;
+    if (delay > Duration.zero) await Future<void>.delayed(delay);
     final map = <String, LiveFollowStatus>{};
     for (final roomId in roomIds) {
       if (omitInBatch.contains(roomId)) continue;
@@ -105,6 +111,7 @@ class _BatchBiliSite extends LiveSite {
   @override
   Future<LiveFollowStatus> getFollowStatus({required String roomId}) async {
     singleFallbackRooms.add(roomId);
+    if (singleDelay > Duration.zero) await Future<void>.delayed(singleDelay);
     return const LiveFollowStatus(
       isLive: true,
       resolvedRoomId: '45',
@@ -275,6 +282,73 @@ void main() {
     await directory.delete(recursive: true);
   });
 
+  test('实测关注列表、首批状态和整轮刷新耗时', () async {
+    final bili = _BatchBiliSite()
+      ..omitInBatch.add('1')
+      ..batchDelay = ((rooms) =>
+          Duration(milliseconds: rooms.contains('45') ? 520 : 70))
+      ..singleDelay = const Duration(milliseconds: 220);
+    Sites.allSites['bilibili'] =
+        Site(id: 'bilibili', name: 'B站', logo: '', liveSite: bili);
+    final users = <FollowUser>[
+      for (var i = 1; i <= 40; i++) _follow('bilibili', '$i'),
+      _follow('bilibili', '45'),
+    ];
+    for (final id in ['douyin', 'huya', 'douyu']) {
+      final source = _SingleFieldSite(id: id);
+      source.handlers['1'] = () async {
+        await Future<void>.delayed(const Duration(milliseconds: 130));
+        return const LiveFollowStatus(isLive: true, categoryName: '英雄联盟');
+      };
+      Sites.allSites[id] =
+          Site(id: id, name: id, logo: '', liveSite: source);
+      users.add(_follow(id, '1'));
+    }
+    await db.followBox.putAll({for (final user in users) user.id: user});
+    await db.normalizeFollowTags();
+    final controller = Get.put(FollowUserController());
+    for (final initial in [true, false]) {
+      await storage.settingsBox.delete(LocalStorageService.kFollowStatusSnapshot);
+      for (final user in users) {
+        user.liveStatus.value = 0;
+      }
+      final firstStatus = Completer<int>();
+      final watch = Stopwatch()..start();
+      final statuses = [
+        for (final user in users)
+          ever<int>(user.liveStatus, (value) {
+            if (value != 0 && !firstStatus.isCompleted) {
+              firstStatus.complete(watch.elapsedMilliseconds);
+            }
+          }),
+      ];
+      final firstList = Completer<int>();
+      final list = ever<List<FollowUser>>(controller.list, (items) {
+        if (items.isNotEmpty && !firstList.isCompleted) {
+          firstList.complete(watch.elapsedMilliseconds);
+        }
+      });
+      final pendingTagWrite = db.runFollowTagMutation(() =>
+          Future<void>.delayed(const Duration(milliseconds: 120)));
+      if (initial) {
+        await controller.refreshInitialData();
+      } else {
+        await controller.refreshData();
+      }
+      final complete = watch.elapsedMilliseconds;
+      await pendingTagWrite;
+      print('FOLLOW_TIMING initial=$initial '
+          'list=${await firstList.future.timeout(const Duration(seconds: 1))} '
+          'first=${await firstStatus.future.timeout(const Duration(seconds: 1))} '
+          'all=$complete');
+      for (final status in statuses) {
+        status.dispose();
+      }
+      list.dispose();
+      expect(users.every((user) => user.liveStatus.value != 0), isTrue);
+    }
+  });
+
   test('本地状态快照实现冷启动0ms秒开，支持2小时过期失效及取关清理', () async {
     final huya = _SingleFieldSite(id: 'huya', name: '虎牙');
     huya.handlers['1'] = () async => const LiveFollowStatus(
@@ -379,6 +453,34 @@ void main() {
     expect(room45.heat, 999);
     expect(room45.categoryName, '单机');
     expect(room45.liveStartTime, '1795772111');
+  });
+
+  test('B站快批缺项在慢批返回前完成补查', () async {
+    final slowBatch = Completer<void>();
+    final bili = _BatchBiliSite()
+      ..omitInBatch.add('1')
+      ..beforeBatchResponse = (ids) async {
+        if (!ids.contains('1')) await slowBatch.future;
+      };
+    Sites.allSites['bilibili'] =
+        Site(id: 'bilibili', name: 'B站', logo: '', liveSite: bili);
+    final users = [
+      for (var i = 1; i <= 41; i++) _follow('bilibili', '$i'),
+    ];
+    await db.followBox.putAll({for (final user in users) user.id: user});
+
+    final refresh = service.refreshManual(initial: true);
+    try {
+      await _until(() => users.first.liveStatus.value == 2);
+      expect(bili.batchChunks, hasLength(2));
+      expect(bili.singleFallbackRooms, ['1']);
+      expect(service.updating.value, isTrue);
+    } finally {
+      slowBatch.complete();
+      await refresh;
+    }
+    expect(users.every((user) => user.liveStatus.value != 0), isTrue);
+    expect(bili.detailCalls, 0);
   });
 
   test('虎牙与斗鱼单次状态直出全字段并合并虎牙别名，零getRoomDetail请求', () async {

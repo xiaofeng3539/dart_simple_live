@@ -64,6 +64,7 @@ class FollowUserItem extends StatelessWidget {
   final Function()? onLongPress;
   final bool playing;
   final FollowUserItemCompactStyle? compactStyle;
+  final Color? lightGlassCardColor;
   final ValueListenable<bool>? deferAvatarFetch;
   const FollowUserItem({
     required this.item,
@@ -72,6 +73,7 @@ class FollowUserItem extends StatelessWidget {
     this.onLongPress,
     this.playing = false,
     this.compactStyle,
+    this.lightGlassCardColor,
     this.deferAvatarFetch,
     Key? key,
   }) : super(key: key);
@@ -222,10 +224,11 @@ class FollowUserItem extends StatelessWidget {
         ? (playing
             ? (isDark
                 ? colorScheme.primary.withAlpha(76)
-                : AppColors.lightSelected.withAlpha(220))
+                : lightGlassCardColor ??
+                    AppColors.lightSelected.withAlpha(220))
             : (isDark
                 ? const Color.fromARGB(120, 26, 33, 46)
-                : AppColors.lightSurface.withAlpha(215)))
+                : lightGlassCardColor ?? AppColors.lightSurface.withAlpha(215)))
         : (playing
             ? (isDark
                 ? colorScheme.primary.withAlpha(30)
@@ -267,7 +270,15 @@ class FollowUserItem extends StatelessWidget {
         ? (isDark ? Colors.white.withAlpha(248) : AppColors.lightText)
         : null;
     final metaColor = style.glassSurface
-        ? (isDark ? Colors.white.withAlpha(196) : AppColors.lightSecondaryText)
+        ? (isDark
+            ? Colors.white.withAlpha(196)
+            : lightGlassCardColor == null
+                ? AppColors.lightSecondaryText
+                : Color.lerp(
+                    AppColors.lightSecondaryText,
+                    AppColors.lightText,
+                    0.55,
+                  ))
         : AppColors.secondaryText(context);
     final hoverColor = style.glassSurface
         ? (isDark

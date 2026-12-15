@@ -227,7 +227,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
   Timer? _foregroundDebounceTimer;
   Timer? _douyinRecoveryTimer;
   final _douyinRecoveryIds = <String>{};
-  final _douyinStatusObservedAt = <String, DateTime>{};
+  final _statusObservedAt = <String, DateTime>{};
   String? _lastDouyinToast;
   Timer? _filterFlushTimer;
   DateTime? _lastRefreshCompletedAt;
@@ -429,29 +429,23 @@ class FollowService extends GetxService with WidgetsBindingObserver {
   // 根据标签筛选数据
   void filterDataByTag(FollowUserTag tag) {
     _selectedTag = tag;
-    curTagFollowList.clear();
-    // 用一个新的列表来存储需要删除的 userId
-    List<String> toRemove = [];
-    for (var id in tag.userId) {
-      if (followList.any((x) => x.id == id)) {
-        // 找到对应的 followUser 添加到 curTagFollowList
-        curTagFollowList.add(followList.firstWhere((x) => x.id == id));
+    final usersById = {for (final user in followList) user.id: user};
+    final matched = <FollowUser>[];
+    final missing = <String>{};
+    for (final id in tag.userId) {
+      final user = usersById[id];
+      if (user == null) {
+        missing.add(id);
       } else {
-        // 标记要删除的 id
-        toRemove.add(id);
+        matched.add(user);
       }
     }
-    // 双向确认用户取消关注后标签内是否还有该用户
-    // 在遍历结束后统一移除不在 followList 中的 id
-    tag.userId.removeWhere((id) => toRemove.contains(id));
-    // 更新数据库
-    if (toRemove.isNotEmpty) {
+    if (missing.isNotEmpty) {
+      tag.userId.removeWhere(missing.contains);
       DBService.instance.updateFollowTag(tag);
     }
-    // 标签内排序
-    curTagFollowList.sort(
-      (a, b) => b.liveStatus.value.compareTo(a.liveStatus.value),
-    );
+    matched.sort((a, b) => b.liveStatus.value.compareTo(a.liveStatus.value));
+    curTagFollowList.assignAll(matched);
   }
 
   // 添加关注
@@ -492,8 +486,8 @@ class FollowService extends GetxService with WidgetsBindingObserver {
       if (user.liveStatus.value != 0) continue;
       final entry = snapshot[user.id];
       if (entry == null) continue;
-      if (user.siteId == Constant.kDouyin && entry.observedAt != null) {
-        _douyinStatusObservedAt[user.id] = entry.observedAt!;
+      if (entry.observedAt != null) {
+        _statusObservedAt[user.id] = entry.observedAt!;
       }
       user.liveStatus.value = entry.status;
       if (entry.status == 2) {
@@ -516,7 +510,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
       final encoded = encodeFollowStatusSnapshot(
         followList.toList(),
         now: clock(),
-        douyinObservations: _douyinStatusObservedAt,
+        observations: _statusObservedAt,
       );
       await LocalStorageService.instance
           .setValue(LocalStorageService.kFollowStatusSnapshot, encoded);
@@ -573,7 +567,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
     _initialRefresh = initial;
     try {
       final previousStatusFuture = _activeStatusFuture;
-      await loadData(updateStatus: true);
+      await loadData();
       final statusFuture = _activeStatusFuture;
       final FollowRefreshSummary summary;
       if (statusFuture != null &&
@@ -638,6 +632,9 @@ class FollowService extends GetxService with WidgetsBindingObserver {
   }
 
   Future<void> loadData({bool updateStatus = true}) async {
+    // Startup already normalized the database. A status-only refresh can read
+    // the saved list without waiting for unrelated tag writes.
+    final statusOnly = _inManualRefresh && _activeManualFuture == null;
     final revision = _bumpRevision();
     _filterFlushTimer?.cancel();
     _filterFlushTimer = null;
@@ -646,12 +643,12 @@ class FollowService extends GetxService with WidgetsBindingObserver {
     if (!_inManualRefresh || !updateStatus) {
       updating.value = false;
     }
-    await DBService.instance.normalizeFollowTags();
+    if (!statusOnly) await DBService.instance.normalizeFollowTags();
     if (_closed || revision != _refreshRevision) return;
     followList.assignAll(DBService.instance.getFollowList());
     final followedIds = followList.map((item) => item.id).toSet();
     _douyinRecoveryIds.retainAll(followedIds);
-    _douyinStatusObservedAt.removeWhere((id, _) => !followedIds.contains(id));
+    _statusObservedAt.removeWhere((id, _) => !followedIds.contains(id));
     getAllTagList();
     _restoreStatusSnapshot();
     // Empty and cache-only reloads must publish the same coherent snapshot.
@@ -1374,7 +1371,12 @@ class FollowService extends GetxService with WidgetsBindingObserver {
       chunks.add(items.sublist(i, end));
     }
     final batchWorkers = (globalCap < 2 ? globalCap : 2).clamp(1, chunks.length);
-    final missing = <FollowUser>[];
+    final fallbackCap = followSiteConcurrency(
+          siteId: siteId,
+          globalCap: globalCap,
+          isMobile: isMobile,
+        ) ~/
+        batchWorkers;
     final failedChunks = <({List<FollowUser> chunk, Object error})>[];
     final database = DBService.instance;
 
@@ -1383,6 +1385,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
       required bool isCompensation,
       required void Function(Object error) onChunkError,
     }) async {
+      final missing = <FollowUser>[];
       final guards = <({FollowUser item, Object request, FollowUser? stored})>[];
       final queryRoomIds = <String>[];
       for (final item in chunk) {
@@ -1468,8 +1471,17 @@ class FollowService extends GetxService with WidgetsBindingObserver {
         }
       }
 
-      if (!_closed && revision == _refreshRevision) {
-        _flushPendingFilterIfNeeded();
+      if (missing.isNotEmpty && !_closed && revision == _refreshRevision) {
+        await _runSingleSiteStatusQueue(
+          siteId: siteId,
+          items: missing,
+          revision: revision,
+          globalCap: fallbackCap.clamp(1, globalCap),
+          isMobile: isMobile,
+          details: details,
+          dirtyFollows: dirtyFollows,
+          stats: stats,
+        );
       }
     }
 
@@ -1536,18 +1548,6 @@ class FollowService extends GetxService with WidgetsBindingObserver {
       stats?.recordRemainingFailures(unresolved.chunk.length, unresolved.error);
     }
 
-    if (missing.isNotEmpty && !_closed && revision == _refreshRevision) {
-      await _runSingleSiteStatusQueue(
-        siteId: siteId,
-        items: missing,
-        revision: revision,
-        globalCap: globalCap,
-        isMobile: isMobile,
-        details: details,
-        dirtyFollows: dirtyFollows,
-        stats: stats,
-      );
-    }
   }
 
   Future<void> updateLiveStatus(FollowUser item) async {
@@ -1599,9 +1599,6 @@ class FollowService extends GetxService with WidgetsBindingObserver {
       if (requireListed && item.siteId == Constant.kDouyin) {
         _douyinRecoveryIds.remove(item.id);
       }
-      if (item.siteId == Constant.kDouyin) {
-        _douyinStatusObservedAt[item.id] = clock();
-      }
 
       final task = await _applyFollowStatus(
         item: item,
@@ -1652,6 +1649,8 @@ class FollowService extends GetxService with WidgetsBindingObserver {
     try {
       if (!isCurrent()) return null;
 
+      final observedAt = clock();
+      _statusObservedAt[item.id] = observedAt;
       final isLiving = status.isLive;
       final nextStatus = isLiving ? 2 : 1;
       final statusChanged = item.liveStatus.value != nextStatus;
@@ -1701,6 +1700,8 @@ class FollowService extends GetxService with WidgetsBindingObserver {
             )) {
           dirtyFollows?.remove(item.id);
           if (_closed || revision != _refreshRevision) return null;
+          _statusObservedAt.remove(item.id);
+          _statusObservedAt['${item.siteId}_$resolvedRoomId'] = observedAt;
           followList.assignAll(database.getFollowList());
           getAllTagList();
           _triggerFilterUpdate(immediate: flushImmediate);
@@ -1800,6 +1801,8 @@ class FollowService extends GetxService with WidgetsBindingObserver {
               )) {
             dirtyFollows?.remove(item.id);
             if (_closed || revision != _refreshRevision) return;
+            _statusObservedAt.remove(item.id);
+            _statusObservedAt['${item.siteId}_$nextRoomId'] = observedAt;
             followList.assignAll(database.getFollowList());
             getAllTagList();
             _triggerFilterUpdate(immediate: flushImmediate);
@@ -2034,7 +2037,7 @@ class FollowService extends GetxService with WidgetsBindingObserver {
     _foregroundDebounceTimer?.cancel();
     _foregroundDebounceTimer = null;
     _douyinRecoveryIds.clear();
-    _douyinStatusObservedAt.clear();
+    _statusObservedAt.clear();
     _filterFlushTimer?.cancel();
     _filterFlushTimer = null;
     _filterFlushPending = false;

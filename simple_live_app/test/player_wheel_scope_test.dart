@@ -7,6 +7,7 @@ import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controls.dart';
+import 'package:simple_live_app/modules/live_room/player/windows_video_zoom.dart';
 import 'package:simple_live_app/widgets/scroll_wheel_shield.dart';
 
 /// 关注列表滚轮与画面音量滚轮的作用域隔离。
@@ -106,6 +107,160 @@ void main() {
   });
 
   tearDown(() => Get.reset());
+
+  testWidgets('Windows 鼠标缩放隔离音量，保留光标位置并支持拖动和复位', (tester) async {
+    final room = _Room();
+    final videoRect = ValueNotifier<Rect?>(const Rect.fromLTWH(0, 0, 480, 270));
+    addTearDown(videoRect.dispose);
+    const videoKey = ValueKey('zoomed video');
+    const overlayKey = ValueKey('video controls');
+    var taps = 0;
+    var fullscreen = 0;
+    var longPresses = 0;
+
+    Widget player(String roomId, {double width = 480}) => MaterialApp(
+          home: Scaffold(
+            body: WindowsVideoZoom(
+              room: ('huya', roomId),
+              child: Builder(builder: (context) {
+                return playerVolumeScrollArea(
+                  controller: room,
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: SizedBox(
+                      width: width,
+                      height: 270,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ClipRect(
+                            child: WindowsVideoZoom.texture(
+                              context,
+                              () => videoRect,
+                              BoxFit.contain,
+                              null,
+                              const FittedBox(
+                                fit: BoxFit.contain,
+                                child: SizedBox(
+                                  width: 480,
+                                  height: 270,
+                                  child: ColoredBox(
+                                      key: videoKey, color: Colors.blue),
+                                ),
+                              ),
+                            ),
+                          ),
+                          WindowsVideoZoom.surface(
+                            context,
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => taps++,
+                              onDoubleTap: () => fullscreen++,
+                              child: const SizedBox.expand(key: overlayKey),
+                            ),
+                            onLongPress: () => longPresses++,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }),
+            ),
+          ),
+        );
+
+    await tester.pumpWidget(player('1'));
+    final video = find.byKey(videoKey);
+    final controls = find.byKey(overlayKey);
+    final bounds = tester.getRect(controls);
+    const pivot = Offset(160, 105);
+    final local = pivot - bounds.topLeft;
+    final texture = tester.renderObject<RenderBox>(video);
+    wheel(tester, pivot);
+    await tester.pump();
+    expect(room.testPlayer.volumes, [55]);
+
+    final held =
+        await tester.startGesture(pivot, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 600));
+    wheel(tester, pivot, dy: -250);
+    await tester.pump();
+    final zoomed = tester.getRect(video);
+    expect(zoomed.width, greaterThan(bounds.width));
+    expect((texture.localToGlobal(local) - pivot).distance, lessThan(.001));
+    expect(tester.getRect(controls), bounds);
+    expect(room.testPlayer.volumes, [55]);
+    await held.up();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(tester.getRect(video), zoomed);
+    expect([taps, fullscreen, longPresses], [0, 0, 0]);
+
+    final drag =
+        await tester.startGesture(pivot, kind: PointerDeviceKind.mouse);
+    await drag.moveBy(const Offset(44, 20));
+    await drag.up();
+    await tester.pump();
+    final dragged = tester.getRect(video);
+    expect(dragged.topLeft.dx, greaterThan(zoomed.topLeft.dx));
+    expect(dragged.right, greaterThanOrEqualTo(bounds.right));
+    expect(dragged.top, lessThanOrEqualTo(bounds.top));
+    expect(tester.getRect(controls), bounds);
+
+    final shrink =
+        await tester.startGesture(pivot, kind: PointerDeviceKind.mouse);
+    wheel(tester, pivot, dy: 6000);
+    await shrink.up();
+    await tester.pump();
+    expect(tester.getRect(video), bounds);
+    expect(room.testPlayer.volumes, [55]);
+
+    final grow =
+        await tester.startGesture(pivot, kind: PointerDeviceKind.mouse);
+    wheel(tester, pivot, dy: -6000);
+    await grow.up();
+    await tester.pump();
+    expect(tester.getRect(video).width, closeTo(bounds.width * 5, .001));
+    await tester.tapAt(pivot,
+        kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(tester.getRect(video).width, closeTo(bounds.width * 5, .001));
+    await tester.tapAt(pivot,
+        kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+    await tester.pump();
+    expect(tester.getRect(video), bounds);
+    expect(fullscreen, 0);
+
+    await tester.tapAt(pivot, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(taps, 1);
+    await tester.tapAt(pivot, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(pivot, kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    expect(fullscreen, 1);
+    expect(taps, 1);
+
+    final longPress = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await longPress.down(pivot, timeStamp: const Duration(seconds: 2));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(longPresses, 0);
+    await longPress.up(timeStamp: const Duration(milliseconds: 2600));
+    await tester.pump();
+    expect(longPresses, 1);
+
+    final resize =
+        await tester.startGesture(pivot, kind: PointerDeviceKind.mouse);
+    wheel(tester, pivot, dy: -600);
+    await resize.up();
+    await tester.pumpWidget(player('1', width: 540));
+    expect(tester.getRect(video).width, greaterThan(540));
+    await tester.pumpWidget(player('2', width: 540));
+    expect(tester.getRect(video).size, const Size(480, 270));
+    expect(tester.getCenter(video), tester.getCenter(controls));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 350));
+  });
 
   testWidgets('滚轮落在关注列表上只滚动列表，不改音量', (tester) async {
     final room = _Room();

@@ -13,7 +13,7 @@ import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
 import 'package:simple_live_app/modules/follow_user/follow_user_controller.dart';
-import 'package:simple_live_app/modules/follow_user/follow_category_name.dart';
+import 'package:simple_live_app/modules/follow_user/follow_category_group.dart';
 import 'package:simple_live_app/modules/indexed/indexed_controller.dart';
 import 'package:simple_live_app/routes/app_navigation.dart';
 import 'package:simple_live_app/routes/route_path.dart';
@@ -298,117 +298,138 @@ class _FollowUserPageState extends State<FollowUserPage>
   }
 
   Widget _buildFollowList(BuildContext context, int count) {
-    return Obx(() {
-      // controller.list 已由原有筛选逻辑过滤；按首次出现顺序分组。
-      final groups = <String, List<FollowUser>>{};
-      for (final item in controller.list) {
-        final name = normalizeFollowCategory(item.categoryName);
-        groups.putIfAbsent(name, () => []).add(item);
-      }
-      // 排序在 Obx 作用域内做一次，不要放进 SliverLayoutBuilder：
-      // 后者每次布局都会跑一遍 builder，几百条数据排序会直接变成逐帧开销。
-      final siteSort = AppSettingsController.instance.siteSort.toList();
-      final sortedGroups = <MapEntry<String, List<FollowUser>>>[];
-      for (final group in controller.sortCategoryGroups(groups)) {
-        sortedGroups.add(MapEntry(
-          group.key,
-          controller.sortCategoryMembers(group.value, siteSort),
-        ));
-      }
-      final service = FollowService.instance;
-      final String? status;
-      if (service.updating.value) {
-        status = null;
-      } else if (controller.pageError.value) {
-        status = controller.errorMsg.value;
-      } else if (controller.pageEmpty.value) {
-        final unknownStatus = controller.filterMode.value.tag != '全部' &&
-            service.followList.any((item) => item.liveStatus.value == 0);
-        status = unknownStatus
-            ? '关注记录仍在，直播状态暂未获取。请使用左上角刷新按钮或切换“全部”。'
-            : '这里什么都没有';
-      } else {
-        status = null;
-      }
-      return Stack(
-        children: [
-          CustomScrollView(
-            controller: controller.scrollController,
-            slivers: [
-              for (final group in sortedGroups) ...[
-                SliverToBoxAdapter(
-                  key: ValueKey('header-${group.key}'),
-                  child: Container(
-                    padding: AppStyle.edgeInsetsV8.copyWith(left: 16),
-                    color: Theme.of(context).scaffoldBackgroundColor,
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      '${group.key} ${group.value.length}人',
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ),
-                // 分组内容按行懒构建：关注量大时（几百上千条）如果整表一次性
-                // 铺开，等于同时发起几百个图片请求 + 几百次解码，主线程卡住、
-                // 内存和显存一起顶满，系统随后直接强杀进程。
-                SliverLayoutBuilder(
-                  key: ValueKey('body-${group.key}'),
-                  builder: (context, constraints) {
-                    final members = group.value;
-                    if (members.isEmpty) {
-                      return const SliverToBoxAdapter(
-                          child: SizedBox.shrink());
-                    }
-                    final columns = count < 1 ? 1 : count;
-                    final available = constraints.crossAxisExtent;
-                    final width =
-                        (available - 12 * (columns - 1)) / columns;
-                    final rows = (members.length / columns).ceil();
-                    return SliverList.builder(
-                      itemCount: rows,
-                      itemBuilder: (context, index) {
-                        final start = index * columns;
-                        final end = start + columns > members.length
-                            ? members.length
-                            : start + columns;
-                        return Wrap(
-                          spacing: 12,
-                          children: [
-                            for (var i = start; i < end; i++)
-                              SizedBox(
-                                key: ValueKey(members[i].id),
-                                width: width,
-                                child: _buildFollowItem(members[i]),
-                              ),
-                          ],
-                        );
-                      },
-                    );
-                  },
-                ),
-              ],
-            ],
-          ),
-          if (status != null)
-            IgnorePointer(
-              child: Center(
-                child: Padding(
-                  padding: AppStyle.edgeInsetsA12,
-                  child: Text(
-                    status,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                        fontSize: 12, color: AppColors.secondaryText(context)),
+    return Stack(
+      children: [
+        Obx(() {
+          final updating = FollowService.instance.updating.value;
+          return Obx(
+            key: ValueKey(updating),
+            () {
+              final users = controller.list.toList();
+              final siteSort = AppSettingsController.instance.siteSort.toList();
+              Widget buildList(BuildContext context) =>
+                  _buildGroupedFollowList(context, count, users, siteSort);
+              // During refresh, badges update individually and list order
+              // follows the coalesced snapshots published by the service.
+              return updating ? Builder(builder: buildList) : buildList(context);
+            },
+          );
+        }),
+        Obx(() {
+          final service = FollowService.instance;
+          if (service.updating.value) return const SizedBox.shrink();
+          final String status;
+          if (controller.pageError.value) {
+            status = controller.errorMsg.value;
+          } else if (controller.pageEmpty.value) {
+            final unknownStatus =
+                controller.filterMode.value.tag != '全部' &&
+                service.followList.any((item) => item.liveStatus.value == 0);
+            status = unknownStatus
+                ? '关注记录仍在，直播状态暂未获取。请使用左上角刷新按钮或切换“全部”。'
+                : '这里什么都没有';
+          } else {
+            return const SizedBox.shrink();
+          }
+          return IgnorePointer(
+            child: Center(
+              child: Padding(
+                padding: AppStyle.edgeInsetsA12,
+                child: Text(
+                  status,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.secondaryText(context),
                   ),
                 ),
               ),
             ),
-        ],
+          );
+        }),
+      ],
+    );
+  }
+
+  Widget _buildGroupedFollowList(
+    BuildContext context,
+    int count,
+    List<FollowUser> users,
+    List<String> siteSort,
+  ) {
+    // controller.list 已由原有筛选逻辑过滤；按首次出现顺序分组。
+    final groups = groupFollowUsersByCategory(users);
+    final sortedGroups = <MapEntry<String, List<FollowUser>>>[];
+    for (final group in controller.sortCategoryGroups(groups)) {
+      sortedGroups.add(
+        MapEntry(
+          group.key,
+          controller.sortCategoryMembers(group.value, siteSort),
+        ),
       );
-    });
+    }
+    return CustomScrollView(
+      key: const PageStorageKey('follow-category-list'),
+      controller: controller.scrollController,
+      slivers: [
+        for (final group in sortedGroups) ...[
+          SliverToBoxAdapter(
+            key: ValueKey('header-${group.key}'),
+            child: Container(
+              padding: AppStyle.edgeInsetsV8.copyWith(left: 16),
+              color: Theme.of(context).scaffoldBackgroundColor,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '${group.key} ${group.value.length}人',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ),
+          // 分组内容按行懒构建：关注量大时（几百上千条）如果整表一次性
+          // 铺开，等于同时发起几百个图片请求 + 几百次解码，主线程卡住、
+          // 内存和显存一起顶满，系统随后直接强杀进程。
+          SliverLayoutBuilder(
+            key: ValueKey('body-${group.key}'),
+            builder: (context, constraints) {
+              final members = group.value;
+              if (members.isEmpty) {
+                return const SliverToBoxAdapter(
+                  child: SizedBox.shrink(),
+                );
+              }
+              final columns = count < 1 ? 1 : count;
+              final available = constraints.crossAxisExtent;
+              final width =
+                  (available - 12 * (columns - 1)) / columns;
+              final rows = (members.length / columns).ceil();
+              return SliverList.builder(
+                itemCount: rows,
+                itemBuilder: (context, index) {
+                  final start = index * columns;
+                  final end = start + columns > members.length
+                      ? members.length
+                      : start + columns;
+                  return Wrap(
+                    spacing: 12,
+                    children: [
+                      for (var i = start; i < end; i++)
+                        SizedBox(
+                          key: ValueKey(members[i].id),
+                          width: width,
+                          child: _buildFollowItem(members[i]),
+                        ),
+                    ],
+                  );
+                },
+              );
+            },
+          ),
+        ],
+      ],
+    );
   }
 
   Widget _buildFollowItem(FollowUser item) {

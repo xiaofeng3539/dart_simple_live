@@ -20,6 +20,7 @@ import 'package:simple_live_app/app/utils/error_message_formatter.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controls.dart';
 import 'package:simple_live_app/modules/live_room/player/video_filter_quality.dart';
+import 'package:simple_live_app/modules/live_room/player/windows_video_zoom.dart';
 import 'package:simple_live_app/modules/live_room/quick_live_room_sort.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/services/follow_service.dart';
@@ -180,7 +181,12 @@ class LiveRoomPage extends StatelessWidget {
         return Platform.isWindows
             ? DesktopDanmakuShortcut(
                 onCompose: controller.openDanmakuComposer,
-                isEditing: () => controller.officialEditorFocused.value, child: focusedPage)
+                isEditing: () => controller.officialEditorFocused.value,
+                child: Obx(() => WindowsVideoZoom(
+                      room: (controller.site.id, controller.roomId),
+                      child: focusedPage,
+                    )),
+              )
             : focusedPage;
       }
       return page;
@@ -317,6 +323,15 @@ class LiveRoomPage extends StatelessWidget {
             controls: (state) {
               return playerControls(state, controller);
             },
+            textureBuilder: Platform.isWindows
+                ? (context, fit, aspectRatio, child) => WindowsVideoZoom.texture(
+                      context,
+                      () => controller.videoController.rect,
+                      fit,
+                      aspectRatio,
+                      child,
+                    )
+                : null,
             aspectRatio: aspectRatio,
             fit: boxFit,
             // 移动端外部纹理不能用 mipmap 采样，否则 Impeller 会整屏花屏。

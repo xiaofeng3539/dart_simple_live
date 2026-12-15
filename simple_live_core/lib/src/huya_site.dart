@@ -1,4 +1,3 @@
-import 'common/request_pool.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'model/room_category_name.dart';
@@ -205,37 +204,25 @@ class HuyaSite implements LiveSite {
     required LiveRoomDetail detail,
     required LivePlayQuality quality,
   }) async {
-    var ls = <String>[];
     final lines = List<HuyaLineModel>.from(quality.data["urls"]);
-    if (quality.data["codec"] == 265) {
-      // 内置解复用器不支持虎牙 codec-id 12 的私有 HEVC FLV。
-      // 只构造 HLS，不让起播等无关 FLV 的 WUP 鉴权（最长 8 秒）。
-      final urls = await Future.wait(lines
-          .where((line) => line.lineType == HuyaLineType.hls)
-          .map((line) => getPlayUrl(line, quality.data["bitRate"], codec: 265)));
-      return _selectHevcHls(urls);
-    }
-    final resolved = await Future.wait<String>(
-      lines.map<Future<String>>((line) async {
-        try {
-          var url = await getPlayUrl(
-            line,
-            quality.data["bitRate"],
-            codec: quality.data["codec"] ?? 264,
-          );
-          return url;
-        } catch (e) {
-          CoreLog.error(e);
-          return "";
-        }
-      }),
-    );
-    for (var url in resolved) {
-      if (url.isNotEmpty && !ls.contains(url)) ls.add(url);
-    }
+    final int codec = quality.data["codec"] ?? 264;
+    // 虎牙私有 HEVC FLV 封装不兼容，HEVC 档位只使用 HLS。
+    final candidates = codec == 265
+        ? lines.where((line) => line.lineType == HuyaLineType.hls)
+        : lines;
+    final resolved = await Future.wait(candidates.map((line) async {
+      try {
+        return await getPlayUrl(line, quality.data["bitRate"], codec: codec);
+      } catch (error) {
+        CoreLog.error('虎牙 ${line.cdnType} 线路鉴权解析失败：${error.runtimeType}');
+        return '';
+      }
+    }));
+    final urls = resolved.where((url) => url.isNotEmpty).toSet().toList();
+    if (codec == 265) return _selectHevcHls(urls);
     // 最新UA需要额外验证，此方法暂时弃用
     // var ua = await getHuYaUA();
-    return LivePlayUrl(urls: ls, headers: {"user-agent": HYSDK_UA});
+    return LivePlayUrl(urls: urls, headers: {"user-agent": HYSDK_UA});
   }
 
   Future<LivePlayUrl> _selectHevcHls(List<String> urls) async {
@@ -463,23 +450,62 @@ class HuyaSite implements LiveSite {
 
   @override
   Future<LiveRoomDetail> getRoomDetail({required String roomId}) =>
-      _roomRequests.run(roomId, () => _loadRoomDetail(roomId));
+      _roomRequests.putIfAbsent(roomId, () {
+        final cancel = CancelToken();
+        final future = _loadRoomDetail(roomId, cancel).whenComplete(() {
+          if (identical(_roomRequests[roomId]?.cancel, cancel)) {
+            _roomRequests.remove(roomId);
+          }
+        });
+        return (cancel: cancel, future: future);
+      }).future;
 
-  final _roomRequests = InFlightRequests<LiveRoomDetail>();
+  final _roomRequests =
+      <String, ({CancelToken cancel, Future<LiveRoomDetail> future})>{};
 
   @override
   Future<LiveRoomDetail> refreshRoomDetail({required String roomId}) {
-    _roomRequests.invalidate(roomId);
+    _roomRequests.remove(roomId)?.cancel.cancel('虎牙房间已刷新');
     return getRoomDetail(roomId: roomId);
   }
 
-  Future<LiveRoomDetail> _loadRoomDetail(String roomId) async {
+  Future<LiveRoomDetail> _loadRoomDetail(String roomId, CancelToken cancel) async {
     try {
-      return await _getRoomDetailViaApi(roomId);
-    } catch (e) {
-      // 接口字段变化或风控时退回页面解析，保证功能不中断。
-      CoreLog.d('虎牙 JSON 详情失败，回退页面解析：${e.runtimeType}');
-      return _getRoomDetailViaHtml(roomId);
+      return await _roomDetailAttempt(
+        cancel,
+        const Duration(seconds: 3),
+        (attempt) => _getRoomDetailViaApi(roomId, attempt),
+      );
+    } catch (error) {
+      if (cancel.isCancelled) rethrow;
+      CoreLog.d('虎牙 JSON 详情失败，回退页面解析：${error.runtimeType}');
+      return _roomDetailAttempt(
+        cancel,
+        const Duration(seconds: 4),
+        (attempt) => _getRoomDetailViaHtml(roomId, attempt),
+      );
+    }
+  }
+
+  Future<LiveRoomDetail> _roomDetailAttempt(
+    CancelToken cancel,
+    Duration budget,
+    Future<LiveRoomDetail> Function(CancelToken) load,
+  ) async {
+    if (cancel.isCancelled) throw classifyNetworkError('GET', cancel.cancelError!);
+    final attempt = CancelToken();
+    try {
+      return await Future.any([
+        load(attempt),
+        cancel.whenCancel.then<LiveRoomDetail>((error) {
+          attempt.cancel(error);
+          throw classifyNetworkError('GET', error);
+        }),
+      ]).timeout(budget, onTimeout: () {
+        throw CoreError('虎牙直播间信息请求超时', kind: CoreErrorKind.timeout);
+      });
+    } finally {
+      attempt.cancel('虎牙房间详情请求结束');
     }
   }
 
@@ -489,6 +515,7 @@ class HuyaSite implements LiveSite {
     String roomId, {
     Duration? receiveTimeout,
     Duration? sendTimeout,
+    CancelToken? cancel,
   }) async {
     final result = await HttpClient.instance.getJson(
       "https://mp.huya.com/cache.php",
@@ -504,6 +531,8 @@ class HuyaSite implements LiveSite {
       },
       receiveTimeout: receiveTimeout,
       sendTimeout: sendTimeout,
+      cancel: cancel,
+      allowRetry: cancel == null,
     );
     final data = result is Map ? result["data"] : null;
     if (data is! Map) {
@@ -512,16 +541,22 @@ class HuyaSite implements LiveSite {
     return data;
   }
 
-  Future<LiveRoomDetail> _getRoomDetailViaApi(String roomId) async {
-    final data = await _getProfileRoom(roomId);
-    final live = (data["liveData"] as Map?) ?? const {};
-    final profile = (data["profileInfo"] as Map?) ?? const {};
-    final stream = (data["stream"] as Map?) ?? const {};
-    final isLive = data["liveStatus"]?.toString() == "ON";
+  Future<LiveRoomDetail> _getRoomDetailViaApi(
+      String roomId, CancelToken cancel) async {
+    final data = await _getProfileRoom(roomId, cancel: cancel);
+    final live = _roomMap(data["liveData"]);
+    final profile = _roomMap(data["profileInfo"]);
+    final stream = _roomMap(data["stream"]);
+    final status = data["liveStatus"]?.toString();
+    if (status != 'ON' && status != 'OFF' && status != 'REPLAY') {
+      throw CoreError('虎牙接口未返回明确的直播状态', kind: CoreErrorKind.parse);
+    }
+    final resolvedId = _resolvedRoomId(
+        live['profileRoom'], _resolvedRoomId(profile['profileRoom'], roomId));
 
-    if (!isLive) {
+    if (status != 'ON') {
       return LiveRoomDetail(
-        roomId: live["profileRoom"]?.toString() ?? roomId,
+        roomId: resolvedId,
         title:
             live["introduction"]?.toString() ??
             live["roomName"]?.toString() ??
@@ -540,69 +575,14 @@ class HuyaSite implements LiveSite {
       );
     }
 
-    final streamList = (stream["baseSteamInfoList"] as List?) ?? const [];
-    final lines = <HuyaLineModel>[];
-    for (final item in streamList) {
-      if (item is! Map) continue;
-      final flvUrl = item["sFlvUrl"]?.toString() ?? "";
-      final streamName = item["sStreamName"]?.toString() ?? "";
-      if (flvUrl.isEmpty || streamName.isEmpty) continue;
-      lines.add(
-        HuyaLineModel(
-          line: flvUrl,
-          lineType: HuyaLineType.flv,
-          flvAntiCode: item["sFlvAntiCode"]?.toString() ?? "",
-          hlsAntiCode: item["sHlsAntiCode"]?.toString() ?? "",
-          streamName: streamName,
-          cdnType: item["sCdnType"]?.toString() ?? "",
-          presenterUid: item["lPresenterUid"] ?? 0,
-        ),
-      );
+    final streamList = _roomRows(
+        stream['baseSteamInfoList'] ?? stream['baseStreamInfoList']);
+    final lines = _roomLines(streamList);
+    if (lines.isEmpty) {
+      throw CoreError('虎牙接口未返回可用线路', kind: CoreErrorKind.parse);
     }
-    // 保留 FLV 优先顺序，追加 HLS 作为断流后的备用运输方式。
-    for (final item in streamList) {
-      if (item is! Map) continue;
-      final hlsUrl = item["sHlsUrl"]?.toString() ?? "";
-      final hlsAntiCode = item["sHlsAntiCode"]?.toString() ?? "";
-      final streamName = item["sStreamName"]?.toString() ?? "";
-      if (hlsUrl.isEmpty || hlsAntiCode.isEmpty || streamName.isEmpty) {
-        continue;
-      }
-      lines.add(
-        HuyaLineModel(
-          line: hlsUrl,
-          lineType: HuyaLineType.hls,
-          flvAntiCode: item["sFlvAntiCode"]?.toString() ?? "",
-          hlsAntiCode: hlsAntiCode,
-          streamName: streamName,
-          cdnType: item["sCdnType"]?.toString() ?? "",
-          presenterUid: item["lPresenterUid"] ?? 0,
-        ),
-      );
-    }
-    if (lines.isEmpty) throw StateError('虎牙接口未返回可用线路');
-
-    final bitRates = <HuyaBitRateModel>[];
-    final rawRates = live["bitRateInfo"];
-    if (rawRates is String && rawRates.isNotEmpty) {
-      for (final item in json.decode(rawRates) as List) {
-        if (item is! Map) continue;
-        final name = item["sDisplayName"]?.toString() ?? "";
-        if (name.isEmpty || name.contains("HDR")) continue;
-        bitRates.add(
-          HuyaBitRateModel(
-            bitRate: item["iBitRate"] ?? 0,
-            name: name,
-            codecType: item["iCodecType"] ?? 0,
-            frameRate: metadataFrameRate(item),
-          ),
-        );
-      }
-    }
-
-    final firstLine = streamList.isNotEmpty && streamList.first is Map
-        ? streamList.first as Map
-        : const {};
+    final firstLine = streamList.firstWhere((item) =>
+        item['sStreamName']?.toString().trim() == lines.first.streamName);
 
     return LiveRoomDetail(
       categoryId: live["gameId"]?.toString(),
@@ -611,8 +591,8 @@ class HuyaSite implements LiveSite {
         live["gameHostName"],
       ]),
       cover: live["screenshot"]?.toString() ?? '',
-      online: live["userCount"] ?? 0,
-      roomId: live["profileRoom"]?.toString() ?? roomId,
+      online: _roomInt(live["userCount"]) ?? 0,
+      roomId: resolvedId,
       title:
           live["introduction"]?.toString() ??
           live["roomName"]?.toString() ??
@@ -625,147 +605,175 @@ class HuyaSite implements LiveSite {
       data: HuyaUrlDataModel(
         url: '',
         lines: lines,
-        bitRates: bitRates,
+        bitRates: _roomBitRates(live['bitRateInfo']),
         uid: getUid(t: 13, e: 10),
       ),
       danmakuData: HuyaDanmakuArgs(
-        ayyuid: live["yyid"] ?? profile["yyid"] ?? 0,
-        topSid: firstLine["lChannelId"] ?? 0,
-        subSid: firstLine["lSubChannelId"] ?? 0,
+        ayyuid: _roomInt(live["yyid"] ?? profile["yyid"]) ?? 0,
+        topSid: _roomInt(firstLine["lChannelId"]) ?? 0,
+        subSid: _roomInt(firstLine["lSubChannelId"]) ?? 0,
       ),
       url: "https://www.huya.com/$roomId",
     );
   }
 
-  Future<LiveRoomDetail> _getRoomDetailViaHtml(String roomId) async {
-    var roomInfo = await _getRoomInfo(roomId);
-    final status = int.tryParse(
-      roomInfo['roomInfo']['eLiveStatus']?.toString() ?? '',
-    );
-    if (status == null) throw StateError('虎牙房间未返回直播状态');
+  Future<LiveRoomDetail> _getRoomDetailViaHtml(
+      String roomId, CancelToken cancel) async {
+    final roomInfo = await _getRoomInfo(roomId, cancel: cancel);
+    final info = _roomMap(roomInfo['roomInfo']);
+    final live = _roomMap(info['tLiveInfo']);
+    final profile = _roomMap(info['tProfileInfo']);
+    final status = _roomInt(info['eLiveStatus']);
+    if (status != 1 && status != 2 && status != 3) {
+      throw CoreError('虎牙网页未返回明确的直播状态', kind: CoreErrorKind.parse);
+    }
+    final resolvedId = _resolvedRoomId(
+        live['lProfileRoom'], _resolvedRoomId(profile['lProfileRoom'], roomId));
+    final title = firstCategoryName([live['sIntroduction'], live['sRoomName']]);
     if (status != 2) {
-      // Stream info and liveLineUrl are commonly absent after shutdown.
-      final live = roomInfo['roomInfo']['tLiveInfo'];
-      final profile = roomInfo['roomInfo']['tProfileInfo'];
       return LiveRoomDetail(
-        roomId: live?['lProfileRoom']?.toString() ?? roomId,
-        title:
-            live?['sIntroduction']?.toString() ??
-            live?['sRoomName']?.toString() ??
-            '',
-        cover: live?['sScreenshot']?.toString() ?? '',
-        userName: profile?['sNick']?.toString() ?? '',
-        userAvatar: profile?['sAvatar180']?.toString() ?? '',
+        roomId: resolvedId,
+        title: title ?? '',
+        cover: live['sScreenshot']?.toString() ?? '',
+        userName: profile['sNick']?.toString() ?? '',
+        userAvatar: profile['sAvatar180']?.toString() ?? '',
         online: 0,
         status: false,
         url: 'https://www.huya.com/$roomId',
-        categoryId: live?['iGameId']?.toString(),
+        categoryId: live['iGameId']?.toString(),
         categoryName: firstCategoryName([
-          live?['sGameFullName'],
-          live?['sGameName'],
+          live['sGameFullName'],
+          live['sGameName'],
         ]),
       );
     }
-    var tLiveInfo = roomInfo["roomInfo"]["tLiveInfo"];
-    var tProfileInfo = roomInfo["roomInfo"]["tProfileInfo"];
-
-    var title = tLiveInfo["sIntroduction"]?.toString() ?? "";
-    if (title.isEmpty) {
-      title = tLiveInfo["sRoomName"]?.toString() ?? "";
-    }
-    var huyaLines = <HuyaLineModel>[];
-    var huyaBiterates = <HuyaBitRateModel>[];
-    //读取可用线路
-    var lines = tLiveInfo["tLiveStreamInfo"]["vStreamInfo"]["value"];
-    for (var item in lines) {
-      if ((item["sFlvUrl"]?.toString() ?? "").isNotEmpty) {
-        huyaLines.add(
-          HuyaLineModel(
-            line: item["sFlvUrl"].toString(),
-            lineType: HuyaLineType.flv,
-            flvAntiCode: item["sFlvAntiCode"]?.toString() ?? "",
-            hlsAntiCode: item["sHlsAntiCode"]?.toString() ?? "",
-            streamName: item["sStreamName"].toString(),
-            cdnType: item["sCdnType"].toString(),
-            presenterUid: item["lPresenterUid"] ?? roomInfo["topSid"] ?? 0,
-          ),
-        );
-      }
-    }
-    // 保留 FLV 优先顺序，追加页面提供的 HLS 作为断流后的备用运输方式。
-    for (var item in lines) {
-      if ((item["sHlsUrl"]?.toString() ?? "").isEmpty ||
-          (item["sHlsAntiCode"]?.toString() ?? "").isEmpty) {
-        continue;
-      }
-      huyaLines.add(
-        HuyaLineModel(
-          line: item["sHlsUrl"].toString(),
-          lineType: HuyaLineType.hls,
-          flvAntiCode: item["sFlvAntiCode"]?.toString() ?? "",
-          hlsAntiCode: item["sHlsAntiCode"].toString(),
-          streamName: item["sStreamName"].toString(),
-          cdnType: item["sCdnType"].toString(),
-          presenterUid: item["lPresenterUid"] ?? roomInfo["topSid"] ?? 0,
-        ),
-      );
+    final stream = _roomMap(live['tLiveStreamInfo']);
+    final topSid = _roomInt(roomInfo['topSid']) ?? 0;
+    final lines = _roomLines(
+        _roomRows(_roomMap(stream['vStreamInfo'])['value']),
+        fallbackPresenter: topSid);
+    if (lines.isEmpty) {
+      throw CoreError('虎牙网页未返回可用线路', kind: CoreErrorKind.parse);
     }
 
-    //清晰度
-    var biterates = tLiveInfo["tLiveStreamInfo"]["vBitRateInfo"]["value"];
-    for (var item in biterates) {
-      var name = item["sDisplayName"].toString();
-      if (name.contains("HDR")) {
-        continue;
+    var legacyUrl = '';
+    final rawUrl = _roomMap(roomInfo['roomProfile'])['liveLineUrl'];
+    if (rawUrl is String && rawUrl.isNotEmpty) {
+      try {
+        legacyUrl = 'https:${utf8.decode(base64.decode(rawUrl))}';
+      } on FormatException {
+        // This optional mobile-player URL is separate from the CDN lines.
       }
-      huyaBiterates.add(
-        HuyaBitRateModel(
-          bitRate: item["iBitRate"],
-          name: name,
-          codecType: item["iCodecType"] ?? 0,
-          frameRate: metadataFrameRate(item),
-        ),
-      );
     }
-
-    var topSid = roomInfo["topSid"];
-    var subSid = roomInfo["subSid"];
 
     return LiveRoomDetail(
-      categoryId: tLiveInfo["iGameId"]?.toString(),
+      categoryId: live["iGameId"]?.toString(),
       categoryName: firstCategoryName([
-        tLiveInfo['sGameFullName'],
-        tLiveInfo['sGameName'],
+        live['sGameFullName'],
+        live['sGameName'],
       ]),
-      cover: tLiveInfo["sScreenshot"].toString(),
-      online: tLiveInfo["lTotalCount"],
-      roomId: tLiveInfo["lProfileRoom"].toString(),
-      title: title,
-      userName: tProfileInfo["sNick"].toString(),
-      userAvatar: tProfileInfo["sAvatar180"].toString(),
-      introduction: tLiveInfo["sIntroduction"].toString(),
-      notice: roomInfo["welcomeText"].toString(),
-      status: status == 2,
+      cover: live["sScreenshot"]?.toString() ?? '',
+      online: _roomInt(live["lTotalCount"]) ?? 0,
+      roomId: resolvedId,
+      title: title ?? '',
+      userName: profile["sNick"]?.toString() ?? '',
+      userAvatar: profile["sAvatar180"]?.toString() ?? '',
+      introduction: live["sIntroduction"]?.toString() ?? '',
+      notice: roomInfo["welcomeText"]?.toString() ?? '',
+      status: true,
       data: HuyaUrlDataModel(
-        url:
-            "https:${utf8.decode(base64.decode(roomInfo["roomProfile"]["liveLineUrl"].toString()))}",
-        lines: huyaLines,
-        bitRates: huyaBiterates,
+        url: legacyUrl,
+        lines: lines,
+        bitRates: _roomBitRates(_roomMap(stream['vBitRateInfo'])['value']),
         uid: getUid(t: 13, e: 10),
       ),
       danmakuData: HuyaDanmakuArgs(
-        ayyuid: tLiveInfo["lYyid"] ?? 0,
-        topSid: topSid ?? 0,
-        subSid: subSid ?? 0,
+        ayyuid: _roomInt(live["lYyid"]) ?? 0,
+        topSid: topSid,
+        subSid: _roomInt(roomInfo["subSid"]) ?? 0,
       ),
       url: "https://www.huya.com/$roomId",
     );
+  }
+
+  static Map _roomMap(Object? value) => value is Map ? value : const {};
+
+  static List<Map> _roomRows(Object? value) =>
+      value is List ? value.whereType<Map>().toList() : const [];
+
+  static int? _roomInt(Object? value) => int.tryParse(value?.toString() ?? '');
+
+  static String _resolvedRoomId(Object? value, String fallback) {
+    final parsed = _roomInt(value);
+    return parsed != null && parsed > 0 ? parsed.toString() : fallback;
+  }
+
+  List<HuyaLineModel> _roomLines(List<Map> rows, {int fallbackPresenter = 0}) {
+    final flv = <HuyaLineModel>[];
+    final hls = <HuyaLineModel>[];
+    for (final row in rows) {
+      final stream = row['sStreamName']?.toString().trim() ?? '';
+      if (stream.isEmpty) continue;
+      final flvCode = row['sFlvAntiCode']?.toString() ?? '';
+      final hlsCode = row['sHlsAntiCode']?.toString() ?? '';
+      final presenter = _roomInt(row['lPresenterUid']) ?? fallbackPresenter;
+      final cdn = row['sCdnType']?.toString() ?? '';
+      void add(List<HuyaLineModel> lines, Object? address, HuyaLineType type) {
+        var url = address?.toString().trim() ?? '';
+        if (url.startsWith('//')) url = 'https:$url';
+        final uri = Uri.tryParse(url);
+        if (uri == null ||
+            uri.host.isEmpty ||
+            (uri.scheme != 'http' && uri.scheme != 'https')) {
+          return;
+        }
+        lines.add(HuyaLineModel(
+          line: url,
+          lineType: type,
+          flvAntiCode: flvCode,
+          hlsAntiCode: hlsCode,
+          streamName: stream,
+          cdnType: cdn,
+          presenterUid: presenter,
+        ));
+      }
+
+      add(flv, row['sFlvUrl'], HuyaLineType.flv);
+      if (hlsCode.isNotEmpty) add(hls, row['sHlsUrl'], HuyaLineType.hls);
+    }
+    return [...flv, ...hls];
+  }
+
+  List<HuyaBitRateModel> _roomBitRates(Object? value) {
+    if (value is String && value.isNotEmpty) {
+      try {
+        value = json.decode(value);
+      } on FormatException {
+        CoreLog.d('虎牙可选画质信息格式异常，保留房间线路');
+        return [];
+      }
+    }
+    final bitRates = <HuyaBitRateModel>[];
+    for (final row in _roomRows(value)) {
+      final name = row['sDisplayName']?.toString() ?? '';
+      if (name.isEmpty || name.contains('HDR')) continue;
+      final rate = _roomInt(row['iBitRate']);
+      if (rate == null || rate < 0) continue;
+      bitRates.add(HuyaBitRateModel(
+        bitRate: rate,
+        name: name,
+        codecType: _roomInt(row['iCodecType']) ?? 0,
+        frameRate: metadataFrameRate(row),
+      ));
+    }
+    return bitRates;
   }
 
   Future<Map> _getRoomInfo(
     String roomId, {
     Duration? receiveTimeout,
     Duration? sendTimeout,
+    CancelToken? cancel,
   }) async {
     var resultText = await HttpClient.instance.getText(
       "https://m.huya.com/$roomId",
@@ -773,6 +781,8 @@ class HuyaSite implements LiveSite {
       header: {"user-agent": kUserAgent},
       receiveTimeout: receiveTimeout,
       sendTimeout: sendTimeout,
+      cancel: cancel,
+      allowRetry: cancel == null,
     );
     var text = RegExp(
       r"window\.HNF_GLOBAL_INIT.=.\{[\s\S]*?\}[\s\S]*?</script>",
@@ -784,6 +794,8 @@ class HuyaSite implements LiveSite {
     var jsonText = text
         .replaceAll(RegExp(r"window\.HNF_GLOBAL_INIT.=."), '')
         .replaceAll("</script>", "")
+        .trim()
+        .replaceFirst(RegExp(r';$'), '')
         .replaceAllMapped(RegExp(r'function.*?\(.*?\).\{[\s\S]*?\}'), (match) {
       return '""';
     });

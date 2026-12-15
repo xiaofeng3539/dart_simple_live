@@ -29,15 +29,15 @@ class FollowStatusSnapshotEntry {
 String encodeFollowStatusSnapshot(
   List<FollowUser> users, {
   required DateTime now,
-  Map<String, DateTime>? douyinObservations,
+  Map<String, DateTime>? observations,
 }) {
   final items = <String, Map<String, dynamic>>{};
   for (final user in users) {
     final status = user.liveStatus.value;
     if (status != 1 && status != 2) continue;
     final entry = <String, dynamic>{'s': status};
-    if (user.siteId == Constant.kDouyin && douyinObservations != null) {
-      final observedAt = douyinObservations[user.id];
+    if (observations != null) {
+      final observedAt = observations[user.id];
       if (observedAt == null ||
           now.difference(observedAt) > kFollowStatusSnapshotTtl) {
         continue;

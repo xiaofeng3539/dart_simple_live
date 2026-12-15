@@ -1,11 +1,12 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:get/get.dart';
+import 'package:get/get.dart' hide Response;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
@@ -16,6 +17,7 @@ import 'package:simple_live_app/services/db_service.dart';
 import 'package:simple_live_app/services/room_startup_cache.dart';
 import 'package:simple_live_app/services/playback_route_history.dart';
 import 'package:simple_live_core/simple_live_core.dart';
+import 'package:simple_live_core/src/common/http_client.dart' as core;
 
 class _Settings extends AppSettingsController {
   @override
@@ -108,6 +110,11 @@ class _MultiSite extends _Site {
       ]);
 }
 
+class _Huya extends HuyaSite {
+  @override
+  LiveDanmaku getDanmaku() => _Chat();
+}
+
 class _Player implements Player {
   int opens = 0;
   int stops = 0;
@@ -160,9 +167,9 @@ class _VideoState with Diagnosticable implements VideoState {
 }
 
 class _Room extends LiveRoomController {
-  _Room(_Site source)
+  _Room(LiveSite source, {String siteId = 'test'})
       : super(
-            pSite: Site(id: 'test', name: '', logo: '', liveSite: source),
+            pSite: Site(id: siteId, name: '', logo: '', liveSite: source),
             pRoomId: '1');
   final fake = _Player();
   @override
@@ -228,6 +235,63 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     room.disposeStream();
   });
+
+  testWidgets('虎牙刷新取消旧详情并让播放器打开新线路', (tester) async {
+    await mount(tester);
+    final original = core.HttpClient.instance.dio;
+    final dio = Dio();
+    core.HttpClient.instance.dio = dio;
+    final release = Completer<void>();
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+      core.HttpClient.instance.dio = original;
+      dio.close(force: true);
+    });
+    final requests = <RequestOptions>[];
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) async {
+      requests.add(request);
+      if (requests.length == 1) await release.future;
+      handler.resolve(Response(requestOptions: request, data: {
+        'data': {
+          'liveStatus': 'ON',
+          'liveData': {'profileRoom': 1},
+          'stream': {
+            'baseSteamInfoList': [
+              {
+                'sHlsUrl': 'https://example.com/live',
+                'sHlsAntiCode': 'wsTime=ffffffff',
+                'sStreamName': 'huya',
+              }
+            ],
+          },
+        },
+      }));
+    }));
+    final room = _Room(_Huya(), siteId: 'huya');
+    room.loadData(reusePrefetch: true);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(requests, hasLength(1));
+    expect(room.fake.opens, 0);
+
+    room.refreshRoom();
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(requests.first.cancelToken!.isCancelled, isTrue);
+    final detailRequests = requests
+        .map((request) => request.uri.path)
+        .where((path) => path == '/cache.php' || path == '/1');
+    expect(detailRequests, ['/cache.php', '/cache.php']);
+    expect(room.loadError.value, isFalse);
+    expect(room.fake.opens, 1);
+    expect(Uri.parse(room.playUrls.single).path, '/live/huya.m3u8');
+
+    release.complete();
+    await tester.pump(const Duration(seconds: 1));
+    expect(room.fake.opens, 1);
+    room.disposeStream();
+  }, variant: const TargetPlatformVariant({
+    TargetPlatform.windows,
+    TargetPlatform.android,
+  }));
 
   for (final platform in ['huya', 'douyin']) {
     testWidgets('$platform 已下播时从APP菜单打开网页，不依赖弹幕参数', (tester) async {

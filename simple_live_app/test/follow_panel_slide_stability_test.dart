@@ -65,6 +65,7 @@ class _VideoState with Diagnosticable implements VideoState {
 
 class _Room extends LiveRoomController {
   _Room() : super(pSite: Sites.allSites['huya']!, pRoomId: 'lol1');
+  String? selectedRoomId;
 
   @override
   // ignore: must_call_super
@@ -73,6 +74,11 @@ class _Room extends LiveRoomController {
   @override
   // ignore: must_call_super
   void onClose() {}
+
+  @override
+  void resetRoom(Site site, String roomId, {String initialCover = ''}) {
+    selectedRoomId = roomId;
+  }
 }
 
 FollowUser _liveUser(String id, {String? startTime}) {
@@ -109,6 +115,7 @@ Future<_Room> _pumpOpenDrawer(
   Size size = const Size(1920, 1080),
   int usersCount = 9,
   int categoryCount = 1,
+  Brightness brightness = Brightness.dark,
 }) async {
   tester.view.devicePixelRatio = dpr;
   tester.view.physicalSize = size;
@@ -132,7 +139,7 @@ Future<_Room> _pumpOpenDrawer(
   room.fullScreenState.value = true;
 
   await tester.pumpWidget(GetMaterialApp(
-    theme: ThemeData(brightness: Brightness.dark),
+    theme: ThemeData(brightness: brightness),
     navigatorObservers: [FlutterSmartDialog.observer],
     builder: FlutterSmartDialog.init(),
     home: Scaffold(
@@ -147,6 +154,134 @@ Future<_Room> _pumpOpenDrawer(
 
 void main() {
   tearDown(Get.reset);
+
+  testWidgets('Android 浅色抽屉底层和主播卡片均半透明', (tester) async {
+    final room = await _pumpOpenDrawer(
+      tester,
+      dpr: 1,
+      size: const Size(840, 420),
+      brightness: Brightness.light,
+    );
+    room.openFollowDrawer();
+    await tester.pumpAndSettle();
+
+    final clip = find
+        .ancestor(
+          of: find.byType(FullscreenFollowPanel),
+          matching: find.byType(ClipRRect),
+        )
+        .first;
+    final stack = tester.widget<Stack>(
+      find.descendant(of: clip, matching: find.byType(Stack)).first,
+    );
+    final backdrop = ((stack.children.first as Positioned).child
+            as IgnorePointer)
+        .child;
+    final double backdropAlpha;
+    if (backdrop is RawImage) {
+      final pixels = await tester.runAsync(backdrop.image!.toByteData);
+      backdropAlpha = pixels!.getUint8(3) / 255;
+    } else {
+      backdropAlpha = (backdrop! as ColoredBox).color.a;
+    }
+    expect(backdropAlpha, inInclusiveRange(0.60, 0.84));
+    final card = find.byType(FollowUserItem).first;
+    final ink = tester.widget<Ink>(
+      find.descendant(of: card, matching: find.byType(Ink)).first,
+    );
+    final color = (ink.decoration! as BoxDecoration).color!;
+    expect(color.a, inInclusiveRange(0.40, 0.58));
+    final caption = tester
+        .widgetList<Text>(find.descendant(of: card, matching: find.byType(Text)))
+        .map((text) => text.textSpan)
+        .whereType<TextSpan>()
+        .firstWhere((span) => span.text == Sites.allSites['huya']!.name);
+    final overBlack = Color.alphaBlend(
+      color,
+      Color.alphaBlend(const Color(0xB0F2F4F7), Colors.black),
+    );
+    final contrast = (overBlack.computeLuminance() + 0.05) /
+        (caption.style!.color!.computeLuminance() + 0.05);
+    expect(contrast, greaterThanOrEqualTo(4.5));
+  });
+
+  testWidgets('Android 短滑回弹，长滑跟手并收起', (tester) async {
+    final room = await _pumpOpenDrawer(
+      tester,
+      dpr: 1,
+      size: const Size(840, 420),
+    );
+    room.openFollowDrawer();
+    await tester.pumpAndSettle();
+    final start = tester.getRect(find.byType(FullscreenFollowPanel)).center;
+    final short = await tester.startGesture(start);
+    await short.moveBy(const Offset(-36, 0));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(_panelSlideOffset(tester), lessThan(-10));
+    await short.up();
+    await tester.pumpAndSettle();
+    expect(room.followDrawerOpen.value, isTrue);
+    expect(_panelSlideOffset(tester), 0);
+
+    final long = await tester.startGesture(start);
+    await long.moveBy(const Offset(-132, 0));
+    await tester.pump(const Duration(milliseconds: 100));
+    final draggedOffset = _panelSlideOffset(tester);
+    expect(draggedOffset, lessThan(-100));
+    await long.up();
+    await tester.pump();
+    expect(room.followDrawerOpen.value, isFalse);
+    expect(_panelSlideOffset(tester), closeTo(draggedOffset, 1));
+    await tester.pumpAndSettle();
+    expect(find.byType(FullscreenFollowPanel), findsNothing);
+
+    room.openFollowDrawer();
+    await tester.pumpAndSettle();
+    await tester.flingFrom(start, const Offset(-55, 0), 950);
+    await tester.pumpAndSettle();
+    expect(find.byType(FullscreenFollowPanel), findsNothing);
+  });
+
+  testWidgets('Android 抽屉分类横滑与列表纵滑不会关闭', (tester) async {
+    final room = await _pumpOpenDrawer(
+      tester,
+      dpr: 1,
+      size: const Size(840, 420),
+      usersCount: 96,
+      categoryCount: 12,
+    );
+    room.openFollowDrawer();
+    await tester.pumpAndSettle();
+
+    final categories = find.byKey(const ValueKey('fs-category-filter-bar'));
+    final categoryScroll = tester.state<ScrollableState>(
+      find.descendant(of: categories, matching: find.byType(Scrollable)).first,
+    );
+    await tester.drag(categories, const Offset(-175, 0));
+    await tester.pumpAndSettle();
+    expect(categoryScroll.position.pixels, greaterThan(0));
+    expect(room.followDrawerOpen.value, isTrue);
+
+    final list = find.descendant(
+      of: find.byType(FullscreenFollowPanel),
+      matching: find.byType(CustomScrollView),
+    );
+    final listScroll = tester.state<ScrollableState>(
+      find.descendant(of: list, matching: find.byType(Scrollable)).first,
+    );
+    await tester.drag(list, const Offset(-6, -150));
+    await tester.pumpAndSettle();
+    expect(listScroll.position.pixels, greaterThan(0));
+    expect(room.followDrawerOpen.value, isTrue);
+    expect(_panelSlideOffset(tester), 0);
+
+    final visibleCard = find.byType(FollowUserItem).hitTestable().first;
+    final user = tester.widget<FollowUserItem>(visibleCard).item;
+    await tester.tap(visibleCard);
+    await tester.pumpAndSettle();
+    expect(room.selectedRoomId, user.roomId);
+    expect(find.byType(FullscreenFollowPanel), findsNothing);
+  });
 
   testWidgets('大量分类时只挂载视口附近的主播卡片', (tester) async {
     final room = await _pumpOpenDrawer(

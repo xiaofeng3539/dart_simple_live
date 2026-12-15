@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/app_style.dart';
@@ -253,6 +254,7 @@ class FullscreenFollowPanel extends StatefulWidget {
   final bool glassSurface;
   final FullscreenFollowPanelViewController? viewController;
   final double listCacheExtent;
+  final Widget Function(Widget)? wrapDismissGesture;
 
   const FullscreenFollowPanel({
     super.key,
@@ -265,6 +267,7 @@ class FullscreenFollowPanel extends StatefulWidget {
     this.glassSurface = false,
     this.viewController,
     this.listCacheExtent = 260.0,
+    this.wrapDismissGesture,
   });
 
   @override
@@ -574,7 +577,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (widget.showHeader) ...[
-          _buildHeader(context, layout),
+          _withDismissGesture(_buildHeader(context, layout)),
           Divider(height: 1, color: _glassDividerColor(context)),
         ],
         if (widget.isMobile && _mobileSearchVisible)
@@ -594,6 +597,9 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
       ],
     );
   }
+
+  Widget _withDismissGesture(Widget child) =>
+      widget.wrapDismissGesture?.call(child) ?? child;
 
   Widget _buildHeader(BuildContext context, FullscreenFollowLayout layout) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -1069,12 +1075,20 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
     String activeRoomId,
     ValueListenable<bool>? deferAvatarFetch,
   ) {
+    final playing = activeSiteId == item.siteId && activeRoomId == item.roomId;
+    final androidGlass = widget.glassSurface &&
+        widget.isMobile &&
+        defaultTargetPlatform == TargetPlatform.android;
     return FollowUserItem(
       key: ValueKey('fs-item-${item.id}'),
       item: item,
       compactStyle: cardStyle,
       deferAvatarFetch: deferAvatarFetch,
-      playing: activeSiteId == item.siteId && activeRoomId == item.roomId,
+      playing: playing,
+      lightGlassCardColor: androidGlass
+          ? (playing ? AppColors.lightSelected : AppColors.lightSurface)
+              .withAlpha(playing ? 140 : 120)
+          : null,
       onTap: () {
         final site = Sites.allSites[item.siteId];
         if (site == null) return;
@@ -1143,7 +1157,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
                       final firstHeaderTop = widget.isMobile ? 6.0 : 10.0;
                       final headerBottom = widget.isMobile ? 6.0 : 10.0;
 
-                      return CustomScrollView(
+                      final list = CustomScrollView(
                         controller: _scrollController,
                         cacheExtent: widget.listCacheExtent,
                         physics: const AlwaysScrollableScrollPhysics(),
@@ -1281,6 +1295,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
                             ),
                         ],
                       );
+                      return _withDismissGesture(list);
                     },
                   ),
                 ),
@@ -1574,10 +1589,12 @@ class _FullscreenFollowDrawerOverlayState
     with SingleTickerProviderStateMixin {
   static const Duration _openDuration = Duration(milliseconds: 200);
   static const Duration _closeDuration = Duration(milliseconds: 165);
+  static const double _edgeShadowWidth = 18.0;
 
   late final AnimationController _animController;
   late final FullscreenFollowPanelViewController _panelViewController;
   late final bool _isMobile;
+  late final bool _isAndroid;
   late Widget _panel;
   late Worker _openWorker;
   late Animation<double> _slideAnimation;
@@ -1585,6 +1602,7 @@ class _FullscreenFollowDrawerOverlayState
   bool _mounted = false;
   bool _visible = false;
   bool _opening = false;
+  double? _dismissTravel;
 
   @override
   void initState() {
@@ -1593,8 +1611,8 @@ class _FullscreenFollowDrawerOverlayState
       vsync: this,
       duration: _openDuration,
     )..addStatusListener(_onAnimStatus);
-    _isMobile = defaultTargetPlatform == TargetPlatform.android ||
-        defaultTargetPlatform == TargetPlatform.iOS;
+    _isAndroid = defaultTargetPlatform == TargetPlatform.android;
+    _isMobile = _isAndroid || defaultTargetPlatform == TargetPlatform.iOS;
     _panelViewController = FullscreenFollowPanelViewController();
     _panel = _buildPanel();
     _openWorker = ever<bool>(
@@ -1629,6 +1647,7 @@ class _FullscreenFollowDrawerOverlayState
       glassSurface: true,
       viewController: _panelViewController,
       listCacheExtent: 260,
+      wrapDismissGesture: _isAndroid ? _wrapDismissGesture : null,
       onClose: () => widget.controller.closeFollowDrawer(),
       onSelectRoom: (site, roomId) {
         widget.controller.closeFollowDrawer();
@@ -1652,10 +1671,10 @@ class _FullscreenFollowDrawerOverlayState
       );
     }
     return (
-      AppColors.lightSurface.withAlpha(242),
-      AppColors.lightCanvas.withAlpha(248),
-      AppColors.lightSurface.withAlpha(40),
-      AppColors.lightHover.withAlpha(20),
+      AppColors.lightSurface.withAlpha(_isAndroid ? 176 : 242),
+      AppColors.lightCanvas.withAlpha(_isAndroid ? 206 : 248),
+      AppColors.lightSurface.withAlpha(_isAndroid ? 18 : 40),
+      AppColors.lightHover.withAlpha(_isAndroid ? 6 : 20),
     );
   }
 
@@ -1712,13 +1731,17 @@ class _FullscreenFollowDrawerOverlayState
 
   void _animateTo(bool open) {
     final current = _slideAnimation.value.clamp(0.0, 1.0);
+    _dismissTravel = null;
     final target = open ? 1.0 : 0.0;
     final distance = (target - current).abs();
     _opening = open;
     if (distance < 1e-4) {
       _slideAnimation = AlwaysStoppedAnimation<double>(target);
-      _animController.value = 1.0;
-      _onAnimStatus(AnimationStatus.completed);
+      if (_animController.value == 1.0) {
+        _onAnimStatus(AnimationStatus.completed);
+      } else {
+        _animController.value = 1.0;
+      }
       return;
     }
     final baseMs =
@@ -1726,14 +1749,58 @@ class _FullscreenFollowDrawerOverlayState
     final minMs = open ? 80 : 60;
     final durationMs = (baseMs * distance).round().clamp(minMs, baseMs);
     _animController.duration = Duration(milliseconds: durationMs);
-    _slideAnimation = Tween<double>(begin: current, end: target).animate(
-      CurvedAnimation(
-        parent: _animController,
-        curve: Curves.easeOutCubic,
-      ),
-    );
+    _slideAnimation = Tween<double>(begin: current, end: target)
+        .chain(CurveTween(curve: Curves.easeOutCubic))
+        .animate(_animController);
     _panelViewController._setTransitioning(true);
     _animController.forward(from: 0);
+  }
+
+  Widget _wrapDismissGesture(Widget child) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      supportedDevices: const {ui.PointerDeviceKind.touch},
+      dragStartBehavior: DragStartBehavior.down,
+      onHorizontalDragStart: (_) {
+        if (!_opening ||
+            _animController.isAnimating ||
+            _dismissTravel != null) {
+          return;
+        }
+        final padding = MediaQuery.paddingOf(context);
+        final width = computeFullscreenFollowLayout(
+          MediaQuery.sizeOf(context),
+          padding,
+          isMobile: true,
+        ).panelWidth;
+        _dismissTravel = width + padding.left + _edgeShadowWidth;
+        _slideAnimation = _animController;
+        _panelViewController._setTransitioning(true);
+      },
+      onHorizontalDragUpdate: (details) {
+        final travel = _dismissTravel;
+        if (travel == null) return;
+        _animController.value =
+            (_animController.value + details.delta.dx / travel).clamp(0.0, 1.0);
+      },
+      onHorizontalDragEnd: (details) {
+        final travel = _dismissTravel;
+        if (travel == null) return;
+        final distance = (1 - _animController.value) * travel;
+        final farEnough = distance >= (travel * 0.25).clamp(56.0, 104.0);
+        final flungLeft =
+            distance >= 16 && (details.primaryVelocity ?? 0) <= -650;
+        if (farEnough || flungLeft) {
+          widget.controller.closeFollowDrawer();
+        } else {
+          _animateTo(true);
+        }
+      },
+      onHorizontalDragCancel: () {
+        if (_dismissTravel != null) _animateTo(true);
+      },
+      child: child,
+    );
   }
 
   void _onOpenChanged(bool open) {
@@ -1764,7 +1831,11 @@ class _FullscreenFollowDrawerOverlayState
   }
 
   void _onAnimStatus(AnimationStatus status) {
-    if (!mounted || status != AnimationStatus.completed) return;
+    if (!mounted ||
+        _dismissTravel != null ||
+        status != AnimationStatus.completed) {
+      return;
+    }
     if (!_opening) {
       if (_visible) {
         setState(() => _visible = false);
@@ -1810,9 +1881,8 @@ class _FullscreenFollowDrawerOverlayState
           fromLeft ? const Radius.circular(borderRadius) : Radius.zero,
     );
 
-    const edgeShadowWidth = 18.0;
     // 滑入行程：面板本身 + 外侧渐变阴影条，与 SlideTransition 的 ±100% 一致。
-    final slideTravel = panelWidth + edgeInset + edgeShadowWidth;
+    final slideTravel = panelWidth + edgeInset + _edgeShadowWidth;
     final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
 
     final shadowTex = _GlassGradientCache.shadowImage(
@@ -1822,7 +1892,7 @@ class _FullscreenFollowDrawerOverlayState
     );
     final edgeShadow = IgnorePointer(
       child: SizedBox(
-        width: 18,
+        width: _edgeShadowWidth,
         child: shadowTex != null
             ? RawImage(
                 image: shadowTex,

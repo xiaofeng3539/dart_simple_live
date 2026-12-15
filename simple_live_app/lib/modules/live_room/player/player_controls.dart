@@ -15,6 +15,7 @@ import 'package:simple_live_app/modules/live_room/chat_message_widget_cache.dart
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/modules/live_room/player/fullscreen_follow_panel.dart';
 import 'package:simple_live_app/modules/live_room/player/volume_step.dart';
+import 'package:simple_live_app/modules/live_room/player/windows_video_zoom.dart';
 import 'package:simple_live_app/modules/settings/danmu_settings_page.dart';
 import 'package:simple_live_app/widgets/live_message_content.dart';
 import 'package:window_manager/window_manager.dart';
@@ -161,8 +162,8 @@ Widget playerControls(
       child: !Platform.isAndroid && !Platform.isIOS
           ? Listener(
               behavior: HitTestBehavior.opaque,
-              onPointerSignal: (event) =>
-                  _onVolumePointerSignal(event, controller, null),
+              onPointerSignal: (event) => _onVolumePointerSignal(
+                  videoState.context, event, controller, null),
               child: controls,
             )
           : controls,
@@ -274,27 +275,33 @@ Widget playerVolumeScrollArea({
   required LiveRoomController controller,
 }) {
   if (Platform.isAndroid || Platform.isIOS) return child;
-  return Listener(
-    behavior: HitTestBehavior.opaque,
-    onPointerSignal: (event) => _onVolumePointerSignal(event, controller, null),
-    child: Stack(
-      fit: StackFit.passthrough,
-      children: [
-        child,
-        // Independent of the hidden control bar; only the volume card opens.
-        Positioned(
-          right: 16,
-          bottom: 16,
-          child: IgnorePointer(
-            child: SizedBox(key: controller.volumeScrollAnchorKey, width: 240, height: 1),
+  return Builder(
+    builder: (context) => Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerSignal: (event) =>
+          _onVolumePointerSignal(context, event, controller, null),
+      child: Stack(
+        fit: StackFit.passthrough,
+        children: [
+          child,
+          // Independent of the hidden control bar; only the volume card opens.
+          Positioned(
+            right: 16,
+            bottom: 16,
+            child: IgnorePointer(
+              child: SizedBox(
+                key: controller.volumeScrollAnchorKey, width: 240, height: 1,
+              ),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     ),
   );
 }
 
 void _onVolumePointerSignal(
+  BuildContext context,
   PointerSignalEvent event,
   LiveRoomController controller,
   BuildContext? targetContext,
@@ -303,6 +310,10 @@ void _onVolumePointerSignal(
     // The volume icon also receives this event. Resolve at the deepest listener
     // so a single wheel tick cannot adjust both icon and video-area volume.
     GestureBinding.instance.pointerSignalResolver.register(event, (signal) {
+      if (signal is PointerScrollEvent &&
+          WindowsVideoZoom.handleWheel(context, signal)) {
+        return;
+      }
       adjustVolumeOnScroll(signal, controller);
       final anchor = targetContext ?? controller.volumeScrollAnchorKey.currentContext;
       if (anchor != null) controller.showVolumeSlider(anchor);
@@ -340,6 +351,11 @@ Widget buildFullControls(
   void composeDanmaku() {
     controller.triggerMobileHaptic();
     controller.openDanmakuComposer();
+  }
+  void openFollowList() {
+    if (controller.lockControlsState.value) return;
+    controller.triggerMobileHaptic(light: false);
+    showFollowUser(controller);
   }
 
   return playerWindowDragArea(
@@ -382,45 +398,45 @@ Widget buildFullControls(
           ),
         ),
         Positioned.fill(
-          child: GestureDetector(
-            onTap: controller.onTap,
-            onDoubleTap: controller.onDoubleTap,
-            onLongPress: () {
-              if (controller.lockControlsState.value) {
-                return;
-              }
-              controller.triggerMobileHaptic(light: false);
-              showFollowUser(controller);
-            },
-            // Mobile brightness/volume and pinch-to-fit share one Scale detector;
-            // Flutter forbids combining onVerticalDrag* with onScale*.
-            onScaleStart: Platform.isAndroid || Platform.isIOS
-                ? controller.onMobileScaleStart
-                : null,
-            onScaleUpdate: Platform.isAndroid || Platform.isIOS
-                ? controller.onMobileScaleUpdate
-                : null,
-            onScaleEnd: Platform.isAndroid || Platform.isIOS
-                ? controller.onMobileScaleEnd
-                : null,
-            child: MouseRegion(
-              onHover: (PointerHoverEvent event) {
-                controller.onHover(event, videoState.context);
-              },
-              child: Container(
-                width: double.infinity,
-                height: double.infinity,
-                color: Colors.transparent,
-                // child: Visibility(
-                //   //拖拽区域
-                //   visible: controller.smallWindowState.value,
-                //   child: DragToMoveArea(
-                //       child: Container(
-                //     width: double.infinity,
-                //     height: double.infinity,
-                //     color: Colors.transparent,
-                //   )),
-                // ),
+          child: WindowsVideoZoom.surface(
+            videoState.context,
+            onLongPress: openFollowList,
+            GestureDetector(
+              onTap: controller.onTap,
+              onDoubleTap: controller.onDoubleTap,
+              onLongPress: WindowsVideoZoom.isAvailable(videoState.context)
+                  ? null
+                  : openFollowList,
+              // Mobile brightness/volume and pinch-to-fit share one Scale detector;
+              // Flutter forbids combining onVerticalDrag* with onScale*.
+              onScaleStart: Platform.isAndroid || Platform.isIOS
+                  ? controller.onMobileScaleStart
+                  : null,
+              onScaleUpdate: Platform.isAndroid || Platform.isIOS
+                  ? controller.onMobileScaleUpdate
+                  : null,
+              onScaleEnd: Platform.isAndroid || Platform.isIOS
+                  ? controller.onMobileScaleEnd
+                  : null,
+              child: MouseRegion(
+                onHover: (PointerHoverEvent event) {
+                  controller.onHover(event, videoState.context);
+                },
+                child: Container(
+                  width: double.infinity,
+                  height: double.infinity,
+                  color: Colors.transparent,
+                  // child: Visibility(
+                  //   //拖拽区域
+                  //   visible: controller.smallWindowState.value,
+                  //   child: DragToMoveArea(
+                  //       child: Container(
+                  //     width: double.infinity,
+                  //     height: double.infinity,
+                  //     color: Colors.transparent,
+                  //   )),
+                  // ),
+                ),
               ),
             ),
           ),
@@ -686,7 +702,9 @@ Widget buildFullControls(
                     visible: !Platform.isAndroid && !Platform.isIOS,
                     child: Listener(
                       onPointerSignal: (event) => _onVolumePointerSignal(
-                          event, controller, volumeButtonkey.currentContext),
+                        videoState.context, event, controller,
+                        volumeButtonkey.currentContext,
+                      ),
                       child: IconButton(
                         key: volumeButtonkey,
                         onPressed: () {
@@ -851,30 +869,33 @@ Widget buildControls(
         ),
       ),
       Positioned.fill(
-        child: GestureDetector(
-          onTap: controller.onTap,
-          onDoubleTap: controller.onDoubleTap,
-          onScaleStart: Platform.isAndroid || Platform.isIOS
-              ? controller.onMobileScaleStart
-              : null,
-          onScaleUpdate: Platform.isAndroid || Platform.isIOS
-              ? controller.onMobileScaleUpdate
-              : null,
-          onScaleEnd: Platform.isAndroid || Platform.isIOS
-              ? controller.onMobileScaleEnd
-              : null,
-          onLongPressStart: Platform.isAndroid || Platform.isIOS
-              ? controller.onMobileLongPressStart
-              : null,
-          onLongPressEnd: Platform.isAndroid || Platform.isIOS
-              ? controller.onMobileLongPressEnd
-              : null,
-          child: MouseRegion(
-            onEnter: controller.onEnter,
-            child: Container(
-              width: double.infinity,
-              height: double.infinity,
-              color: Colors.transparent,
+        child: WindowsVideoZoom.surface(
+          videoState.context,
+          GestureDetector(
+            onTap: controller.onTap,
+            onDoubleTap: controller.onDoubleTap,
+            onScaleStart: Platform.isAndroid || Platform.isIOS
+                ? controller.onMobileScaleStart
+                : null,
+            onScaleUpdate: Platform.isAndroid || Platform.isIOS
+                ? controller.onMobileScaleUpdate
+                : null,
+            onScaleEnd: Platform.isAndroid || Platform.isIOS
+                ? controller.onMobileScaleEnd
+                : null,
+            onLongPressStart: Platform.isAndroid || Platform.isIOS
+                ? controller.onMobileLongPressStart
+                : null,
+            onLongPressEnd: Platform.isAndroid || Platform.isIOS
+                ? controller.onMobileLongPressEnd
+                : null,
+            child: MouseRegion(
+              onEnter: controller.onEnter,
+              child: Container(
+                width: double.infinity,
+                height: double.infinity,
+                color: Colors.transparent,
+              ),
             ),
           ),
         ),
@@ -961,7 +982,9 @@ Widget buildControls(
                   visible: !Platform.isAndroid && !Platform.isIOS,
                   child: Listener(
                     onPointerSignal: (event) => _onVolumePointerSignal(
-                        event, controller, volumeButtonkey.currentContext),
+                      videoState.context, event, controller,
+                      volumeButtonkey.currentContext,
+                    ),
                     child: IconButton(
                       key: volumeButtonkey,
                       onPressed: () {
