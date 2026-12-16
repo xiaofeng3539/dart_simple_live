@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -266,8 +267,10 @@ class _ZoomGesture extends OneSequenceGestureRecognizer {
   final _WindowsVideoZoomState state;
   VoidCallback? onLongPress;
   PointerDownEvent? _down;
+  Timer? _longPressTimer;
   bool _claimed = false;
   bool _moved = false;
+  bool _openedFollowList = false;
 
   @override
   String get debugDescription => 'video zoom and pan';
@@ -278,8 +281,18 @@ class _ZoomGesture extends OneSequenceGestureRecognizer {
     _down = event;
     _claimed = false;
     _moved = false;
+    _openedFollowList = false;
     state._primary = this;
     super.addAllowedPointer(event);
+    if (onLongPress != null) {
+      _longPressTimer = Timer(kLongPressTimeout, () {
+        final open = onLongPress;
+        if (open == null || state._primary != this || _down != event) return;
+        _openedFollowList = true;
+        _claim();
+        open();
+      });
+    }
   }
 
   @override
@@ -287,6 +300,7 @@ class _ZoomGesture extends OneSequenceGestureRecognizer {
 
   bool scroll(PointerScrollEvent event) {
     if (_down == null || state._primary != this) return false;
+    if (_openedFollowList) return true;
     _claim();
     state._zoom(event);
     return true;
@@ -294,8 +308,14 @@ class _ZoomGesture extends OneSequenceGestureRecognizer {
 
   void _claim() {
     if (_claimed) return;
+    _cancelLongPress();
     _claimed = true;
     resolve(GestureDisposition.accepted);
+  }
+
+  void _cancelLongPress() {
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
   }
 
   @override
@@ -310,22 +330,15 @@ class _ZoomGesture extends OneSequenceGestureRecognizer {
       }
       _moved |=
           (event.position - down.position).distance > kPrecisePointerPanSlop;
-      if (state._view.value.scale > 1 && (_moved || _claimed)) {
+      if (_moved) _cancelLongPress();
+      if (!_openedFollowList &&
+          state._view.value.scale > 1 &&
+          (_moved || _claimed)) {
         _claim();
         state._pan(event.delta);
       }
     }
     if (event is PointerUpEvent || event is PointerCancelEvent) {
-      if (event is PointerUpEvent &&
-          state._primary == this &&
-          !_claimed &&
-          !_moved &&
-          onLongPress != null &&
-          event.timeStamp - down.timeStamp >= kLongPressTimeout) {
-        // Decide on release so a wheel tick after a long hold can still zoom.
-        _claim();
-        onLongPress!();
-      }
       if (!_claimed) resolve(GestureDisposition.rejected);
       stopTrackingPointer(event.pointer);
     }
@@ -336,12 +349,14 @@ class _ZoomGesture extends OneSequenceGestureRecognizer {
 
   @override
   void didStopTrackingLastPointer(int pointer) {
+    _cancelLongPress();
     if (state._primary == this) state._primary = null;
     _down = null;
   }
 
   @override
   void dispose() {
+    _cancelLongPress();
     if (state._primary == this) state._primary = null;
     super.dispose();
   }

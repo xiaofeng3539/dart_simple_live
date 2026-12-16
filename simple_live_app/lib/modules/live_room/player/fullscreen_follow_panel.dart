@@ -250,6 +250,72 @@ class _FollowRows {
   final rows = <_FollowRowEntry>[];
 }
 
+class _WindowsLightGlassPalette {
+  const _WindowsLightGlassPalette._();
+
+  static const Color panelBaseStart = Color.fromARGB(97, 245, 248, 252);
+  static const Color panelBaseEnd = Color.fromARGB(102, 235, 240, 247);
+  static const Color panelSheenStart = Color.fromARGB(18, 255, 255, 255);
+  static const Color panelSheenEnd = Color.fromARGB(6, 224, 232, 242);
+  static const Color panelBorder = Color.fromARGB(140, 255, 255, 255);
+
+  static const Color divider = Color.fromARGB(28, 27, 36, 50);
+  static const Color sectionDivider = Color.fromARGB(24, 27, 36, 50);
+
+  static const Color primaryInk = Color(0xFF0A1018);
+  static const Color secondaryInk = Color(0xFF101722);
+  static const Color accentInk = Color(0xFF0A2038);
+  static const Color headingBacking = Color.fromARGB(66, 245, 248, 252);
+  static const Color accentBar = Color(0xFF1E528A);
+
+  static const Color searchFill = Color.fromARGB(82, 255, 255, 255);
+  static const Color searchHover = Color.fromARGB(76, 204, 220, 238);
+  static const Color searchRim = Color.fromARGB(34, 27, 36, 50);
+  static const Color accentBorder = Color.fromARGB(185, 30, 82, 138);
+
+  static const Color chipFill = Color.fromARGB(66, 255, 255, 255);
+  static const Color chipRim = Color.fromARGB(26, 27, 36, 50);
+  static const Color pillFill = Color.fromARGB(60, 255, 255, 255);
+  static const Color pillRim = Color.fromARGB(42, 27, 36, 50);
+  static const Color selectedFill = Color.fromARGB(124, 208, 229, 252);
+  static const Color selectedRim = Color.fromARGB(160, 30, 82, 138);
+
+  static const Color controlHover = Color.fromARGB(84, 204, 220, 238);
+  static const Color controlPress = Color.fromARGB(116, 204, 220, 238);
+
+  static const FollowUserItemLightGlassPalette cardPalette =
+      FollowUserItemLightGlassPalette(
+    cardColor: Color.fromARGB(57, 245, 248, 252),
+    playingCardColor: Color.fromARGB(84, 212, 231, 252),
+    cardBorderColor: Color.fromARGB(28, 27, 36, 50),
+    playingBorderColor: Color.fromARGB(165, 30, 82, 138),
+    hoverColor: Color.fromARGB(88, 204, 220, 238),
+    avatarBorderColor: Color.fromARGB(32, 27, 36, 50),
+    titleColor: primaryInk,
+    metaColor: secondaryInk,
+    playingAccentColor: accentInk,
+    offlineDotColor: Color(0xFF4F5B6B),
+  );
+
+  static final WidgetStateProperty<Color?> _controlOverlay =
+      WidgetStateProperty.resolveWith<Color?>((states) {
+    if (states.contains(WidgetState.pressed)) return controlPress;
+    if (states.contains(WidgetState.hovered) ||
+        states.contains(WidgetState.focused)) {
+      return controlHover;
+    }
+    return null;
+  });
+
+  static final IconButtonThemeData iconButtonTheme = IconButtonThemeData(
+    style: ButtonStyle(overlayColor: _controlOverlay),
+  );
+
+  static final ButtonStyle textButtonStyle =
+      TextButton.styleFrom(foregroundColor: accentInk)
+          .copyWith(overlayColor: _controlOverlay);
+}
+
 class FullscreenFollowPanel extends StatefulWidget {
   final LiveRoomController controller;
   final bool fromLeft;
@@ -584,10 +650,21 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
     return _rows = _FollowRows(data, columns, showHeadings: showHeadings);
   }
 
+  bool _isWindowsLightGlass(BuildContext context) =>
+      widget.glassSurface &&
+      !widget.isMobile &&
+      defaultTargetPlatform == TargetPlatform.windows &&
+      Theme.of(context).brightness == Brightness.light;
+
   Color _glassDividerColor(BuildContext context, {bool section = false}) {
     final theme = Theme.of(context);
     if (!widget.glassSurface) {
       return section ? theme.dividerColor.withAlpha(180) : theme.dividerColor;
+    }
+    if (_isWindowsLightGlass(context)) {
+      return section
+          ? _WindowsLightGlassPalette.sectionDivider
+          : _WindowsLightGlassPalette.divider;
     }
     final isDark = theme.brightness == Brightness.dark;
     return isDark ? Colors.white.withAlpha(28) : AppColors.lightDivider;
@@ -598,6 +675,12 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final resolved = base ?? const TextStyle();
+    if (_isWindowsLightGlass(context)) {
+      return resolved.copyWith(
+        color: _WindowsLightGlassPalette.primaryInk,
+        backgroundColor: _WindowsLightGlassPalette.headingBacking,
+      );
+    }
     if (!isDark) {
       return resolved.copyWith(color: theme.colorScheme.onSurface);
     }
@@ -644,8 +727,10 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
 
   Widget _buildHeader(BuildContext context, FullscreenFollowLayout layout) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final iconColor =
-        widget.glassSurface && isDark ? Colors.white.withAlpha(236) : null;
+    final windowsLightGlass = _isWindowsLightGlass(context);
+    final iconColor = windowsLightGlass
+        ? _WindowsLightGlassPalette.primaryInk
+        : (widget.glassSurface && isDark ? Colors.white.withAlpha(236) : null);
     final title = Text(
       '关注列表',
       maxLines: 1,
@@ -685,7 +770,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
           ),
         ),
       );
-      return SizedBox(
+      final header = SizedBox(
         height: layout.headerHeight,
         child: Padding(
           padding: EdgeInsets.symmetric(horizontal: layout.horizontalPadding),
@@ -712,6 +797,12 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
           ),
         ),
       );
+      return windowsLightGlass
+          ? IconButtonTheme(
+              data: _WindowsLightGlassPalette.iconButtonTheme,
+              child: header,
+            )
+          : header;
     }
 
     final searchToggle = _buildMobileSearchButton();
@@ -777,22 +868,31 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final fillColor = widget.glassSurface
-        ? (isDark ? Colors.white.withAlpha(22) : AppColors.lightCanvas)
-        : (isDark
-            ? colorScheme.surfaceContainerHighest.withAlpha(70)
-            : AppColors.lightHover.withAlpha(140));
-    final rimColor = widget.glassSurface
-        ? (isDark ? Colors.white.withAlpha(40) : AppColors.lightDivider)
-        : (isDark
-            ? theme.dividerColor.withAlpha(30)
-            : AppColors.lightDivider);
-    final hintColor = widget.glassSurface
-        ? (isDark ? Colors.white.withAlpha(165) : AppColors.lightSecondaryText)
-        : AppColors.secondaryText(context);
-    final iconColor = widget.glassSurface
-        ? (isDark ? Colors.white.withAlpha(185) : AppColors.lightSecondaryText)
-        : (isDark ? null : AppColors.lightSecondaryText);
+    final windowsLightGlass = _isWindowsLightGlass(context);
+    final fillColor = windowsLightGlass
+        ? _WindowsLightGlassPalette.searchFill
+        : widget.glassSurface
+            ? (isDark ? Colors.white.withAlpha(22) : AppColors.lightCanvas)
+            : (isDark
+                ? colorScheme.surfaceContainerHighest.withAlpha(70)
+                : AppColors.lightHover.withAlpha(140));
+    final rimColor = windowsLightGlass
+        ? _WindowsLightGlassPalette.searchRim
+        : widget.glassSurface
+            ? (isDark ? Colors.white.withAlpha(40) : AppColors.lightDivider)
+            : (isDark
+                ? theme.dividerColor.withAlpha(30)
+                : AppColors.lightDivider);
+    final hintColor = windowsLightGlass
+        ? _WindowsLightGlassPalette.secondaryInk
+        : widget.glassSurface
+            ? (isDark ? Colors.white.withAlpha(165) : AppColors.lightSecondaryText)
+            : AppColors.secondaryText(context);
+    final iconColor = windowsLightGlass
+        ? _WindowsLightGlassPalette.secondaryInk
+        : widget.glassSurface
+            ? (isDark ? Colors.white.withAlpha(185) : AppColors.lightSecondaryText)
+            : (isDark ? null : AppColors.lightSecondaryText);
     return SizedBox(
       height: 34,
       child: TextField(
@@ -800,15 +900,21 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
         controller: _searchController,
         focusNode: _searchFocusNode,
         autofocus: false,
+        cursorColor:
+            windowsLightGlass ? _WindowsLightGlassPalette.accentInk : null,
         style: TextStyle(
           fontSize: compact ? 12.5 : 13.0,
-          color: widget.glassSurface && isDark ? Colors.white : null,
+          color: windowsLightGlass
+              ? _WindowsLightGlassPalette.primaryInk
+              : (widget.glassSurface && isDark ? Colors.white : null),
         ),
         textAlignVertical: TextAlignVertical.center,
         decoration: InputDecoration(
           isDense: true,
           filled: true,
           fillColor: fillColor,
+          hoverColor:
+              windowsLightGlass ? _WindowsLightGlassPalette.searchHover : null,
           hintText: '搜索主播 / 分类',
           hintStyle: TextStyle(
             fontSize: compact ? 12 : 12.5,
@@ -850,7 +956,9 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(18),
             borderSide: BorderSide(
-              color: colorScheme.primary.withAlpha(160),
+              color: windowsLightGlass
+                  ? _WindowsLightGlassPalette.accentBorder
+                  : colorScheme.primary.withAlpha(160),
               width: 1.0,
             ),
           ),
@@ -885,6 +993,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    final windowsLightGlass = _isWindowsLightGlass(context);
     return Obx(() {
       final tags = _allFilterTags(FollowService.instance);
       final hasCustomTags = tags.length > 1;
@@ -911,46 +1020,64 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
                     spacing: widget.isMobile ? 8 : 10,
                     children: tags.map((option) {
                       final selected = option.id == activeId;
-                      final pillColor = widget.glassSurface
+                      final pillColor = windowsLightGlass
                           ? (selected
-                              ? (isDark
-                                  ? colorScheme.primary.withAlpha(68)
-                                  : AppColors.lightSelected)
-                              : (isDark
-                                  ? Colors.white.withAlpha(14)
-                                  : AppColors.lightSurface))
-                          : (selected
-                              ? (isDark
-                                  ? colorScheme.primary.withAlpha(24)
-                                  : AppColors.lightSelected)
-                              : null);
-                      final borderColor = widget.glassSurface
+                              ? _WindowsLightGlassPalette.selectedFill
+                              : _WindowsLightGlassPalette.pillFill)
+                          : widget.glassSurface
+                              ? (selected
+                                  ? (isDark
+                                      ? colorScheme.primary.withAlpha(68)
+                                      : AppColors.lightSelected)
+                                  : (isDark
+                                      ? Colors.white.withAlpha(14)
+                                      : AppColors.lightSurface))
+                              : (selected
+                                  ? (isDark
+                                      ? colorScheme.primary.withAlpha(24)
+                                      : AppColors.lightSelected)
+                                  : null);
+                      final borderColor = windowsLightGlass
                           ? (selected
-                              ? (isDark
-                                  ? colorScheme.primary.withAlpha(210)
-                                  : AppColors.lightAccent)
-                              : (isDark
-                                  ? Colors.white.withAlpha(58)
-                                  : AppColors.lightOutline))
-                          : (selected
-                              ? (isDark
-                                  ? (theme.textTheme.bodyMedium?.color ??
-                                      colorScheme.primary)
-                                  : AppColors.lightAccent)
-                              : (isDark ? Colors.grey : AppColors.lightOutline));
-                      final labelColor = widget.glassSurface
+                              ? _WindowsLightGlassPalette.selectedRim
+                              : _WindowsLightGlassPalette.pillRim)
+                          : widget.glassSurface
+                              ? (selected
+                                  ? (isDark
+                                      ? colorScheme.primary.withAlpha(210)
+                                      : AppColors.lightAccent)
+                                  : (isDark
+                                      ? Colors.white.withAlpha(58)
+                                      : AppColors.lightOutline))
+                              : (selected
+                                  ? (isDark
+                                      ? (theme.textTheme.bodyMedium?.color ??
+                                          colorScheme.primary)
+                                      : AppColors.lightAccent)
+                                  : (isDark ? Colors.grey : AppColors.lightOutline));
+                      final labelColor = windowsLightGlass
                           ? (selected
-                              ? (isDark ? Colors.white : AppColors.lightAccent)
-                              : (isDark
-                                  ? Colors.white.withAlpha(200)
-                                  : AppColors.lightSecondaryText))
-                          : (selected
-                              ? (isDark
-                                  ? theme.textTheme.bodyMedium?.color
-                                  : AppColors.lightText)
-                              : AppColors.secondaryText(context));
+                              ? _WindowsLightGlassPalette.accentInk
+                              : _WindowsLightGlassPalette.secondaryInk)
+                          : widget.glassSurface
+                              ? (selected
+                                  ? (isDark ? Colors.white : AppColors.lightAccent)
+                                  : (isDark
+                                      ? Colors.white.withAlpha(200)
+                                      : AppColors.lightSecondaryText))
+                              : (selected
+                                  ? (isDark
+                                      ? theme.textTheme.bodyMedium?.color
+                                      : AppColors.lightText)
+                                  : AppColors.secondaryText(context));
                       return InkWell(
                         borderRadius: AppStyle.radius24,
+                        hoverColor: windowsLightGlass
+                            ? _WindowsLightGlassPalette.controlHover
+                            : null,
+                        focusColor: windowsLightGlass
+                            ? _WindowsLightGlassPalette.controlHover
+                            : null,
                         onTap: () {
                           if (_selectedFilterId == option.id) return;
                           _select(option.id, _selectedCategory);
@@ -1004,6 +1131,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    final windowsLightGlass = _isWindowsLightGlass(context);
     final chipFontSize = widget.isMobile ? 11.0 : 12.0;
     final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.4);
     final chipBarHeight =
@@ -1015,35 +1143,55 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
       required bool selected,
       required VoidCallback onTap,
     }) {
-      final fill = widget.glassSurface
+      final fill = windowsLightGlass
           ? (selected
-              ? (isDark
-                  ? colorScheme.primary.withAlpha(76)
-                  : AppColors.lightSelected)
-              : (isDark
-                  ? Colors.white.withAlpha(20)
-                  : AppColors.lightHover.withAlpha(185)))
-          : (selected
-              ? (isDark
-                  ? colorScheme.primary.withAlpha(32)
-                  : AppColors.lightSelected)
-              : (isDark
-                  ? colorScheme.surfaceContainerHighest.withAlpha(55)
-                  : AppColors.lightHover.withAlpha(185)));
-      final labelColor = selected
-          ? (widget.glassSurface && isDark ? Colors.white : colorScheme.primary)
-          : (widget.glassSurface
-              ? (isDark ? Colors.white.withAlpha(220) : AppColors.lightText)
-              : (isDark
-                  ? theme.textTheme.bodyMedium?.color?.withAlpha(205)
-                  : AppColors.lightText));
+              ? _WindowsLightGlassPalette.selectedFill
+              : _WindowsLightGlassPalette.chipFill)
+          : widget.glassSurface
+              ? (selected
+                  ? (isDark
+                      ? colorScheme.primary.withAlpha(76)
+                      : AppColors.lightSelected)
+                  : (isDark
+                      ? Colors.white.withAlpha(20)
+                      : AppColors.lightHover.withAlpha(185)))
+              : (selected
+                  ? (isDark
+                      ? colorScheme.primary.withAlpha(32)
+                      : AppColors.lightSelected)
+                  : (isDark
+                      ? colorScheme.surfaceContainerHighest.withAlpha(55)
+                      : AppColors.lightHover.withAlpha(185)));
+      final labelColor = windowsLightGlass
+          ? (selected
+              ? _WindowsLightGlassPalette.accentInk
+              : _WindowsLightGlassPalette.primaryInk)
+          : selected
+              ? (widget.glassSurface && isDark ? Colors.white : colorScheme.primary)
+              : (widget.glassSurface
+                  ? (isDark ? Colors.white.withAlpha(220) : AppColors.lightText)
+                  : (isDark
+                      ? theme.textTheme.bodyMedium?.color?.withAlpha(205)
+                      : AppColors.lightText));
       return DecoratedBox(
         decoration: BoxDecoration(
           color: fill,
           borderRadius: BorderRadius.circular(14),
+          border: windowsLightGlass
+              ? Border.all(
+                  color: selected
+                      ? _WindowsLightGlassPalette.selectedRim
+                      : _WindowsLightGlassPalette.chipRim,
+                  width: 0.7,
+                )
+              : null,
         ),
         child: InkWell(
           borderRadius: BorderRadius.circular(14),
+          hoverColor:
+              windowsLightGlass ? _WindowsLightGlassPalette.controlHover : null,
+          focusColor:
+              windowsLightGlass ? _WindowsLightGlassPalette.controlHover : null,
           onTap: onTap,
           child: Center(
             widthFactor: 1.0,
@@ -1159,9 +1307,12 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
             MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.4);
         final effectiveCardHeight =
             (layout.cardHeight * (1 + (textScale - 1) * 0.65)).ceilToDouble();
+        final windowsLightGlass = _isWindowsLightGlass(context);
         final cardStyle = layout.compactStyle.copyWith(
           showStatusText: _activeFilterId != '1',
           glassSurface: widget.glassSurface,
+          lightGlassPalette:
+              windowsLightGlass ? _WindowsLightGlassPalette.cardPalette : null,
         );
         final hasFilterBar =
             _tags.length > 1 || (!widget.showHeader && !widget.roomTab);
@@ -1272,7 +1423,10 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
                                             width: widget.isMobile ? 3 : 3.5,
                                             height: widget.isMobile ? 13 : 16,
                                             decoration: BoxDecoration(
-                                              color: colorScheme.primary,
+                                              color: windowsLightGlass
+                                                  ? _WindowsLightGlassPalette
+                                                      .accentBar
+                                                  : colorScheme.primary,
                                               borderRadius:
                                                   BorderRadius.circular(2),
                                             ),
@@ -1360,6 +1514,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
 
   Widget _buildFilteredEmptyState(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final windowsLightGlass = _isWindowsLightGlass(context);
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -1370,15 +1525,20 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
               '未找到匹配的主播',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: isDark
-                        ? (widget.glassSurface
-                            ? Colors.white.withAlpha(210)
-                            : Colors.grey)
-                        : Theme.of(context).colorScheme.onSurfaceVariant,
+                    color: windowsLightGlass
+                        ? _WindowsLightGlassPalette.secondaryInk
+                        : isDark
+                            ? (widget.glassSurface
+                                ? Colors.white.withAlpha(210)
+                                : Colors.grey)
+                            : Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
             ),
             const SizedBox(height: 8),
             TextButton(
+              style: windowsLightGlass
+                  ? _WindowsLightGlassPalette.textButtonStyle
+                  : null,
               onPressed: () {
                 _searchController.clear();
                 setState(() => _searchQuery = '');
@@ -1398,6 +1558,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
     String activeId,
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final windowsLightGlass = _isWindowsLightGlass(context);
     final unresolvedStatus = !service.updating.value &&
         service.followList.any((item) => item.liveStatus.value == 0);
     final String message;
@@ -1418,15 +1579,20 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
               message,
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: isDark
-                        ? (widget.glassSurface
-                            ? Colors.white.withAlpha(210)
-                            : Colors.grey)
-                        : Theme.of(context).colorScheme.onSurfaceVariant,
+                    color: windowsLightGlass
+                        ? _WindowsLightGlassPalette.secondaryInk
+                        : isDark
+                            ? (widget.glassSurface
+                                ? Colors.white.withAlpha(210)
+                                : Colors.grey)
+                            : Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
             ),
             const SizedBox(height: 8),
             TextButton(
+              style: windowsLightGlass
+                  ? _WindowsLightGlassPalette.textButtonStyle
+                  : null,
               onPressed: () => service.loadData(),
               child: const Text('刷新'),
             ),
@@ -1510,6 +1676,7 @@ class _GlassGradientCache {
   static ui.Image? panelImage({
     required bool isDark,
     required bool fromLeft,
+    required bool premultiply,
     required Color baseStart,
     required Color baseEnd,
     required Color sheenStart,
@@ -1519,6 +1686,7 @@ class _GlassGradientCache {
     final key = (
       isDark,
       fromLeft,
+      premultiply,
       baseStart.toARGB32(),
       baseEnd.toARGB32(),
       sheenStart.toARGB32(),
@@ -1559,10 +1727,11 @@ class _GlassGradientCache {
         }
 
         final outA = sa + ba * (1.0 - sa);
-        final invOutA = outA > 0 ? 1.0 / outA : 0.0;
-        final outR = (sr * sa + br * ba * (1.0 - sa)) * invOutA;
-        final outG = (sg * sa + bg * ba * (1.0 - sa)) * invOutA;
-        final outB = (sb * sa + bb * ba * (1.0 - sa)) * invOutA;
+        // rgba8888 要求预乘 Alpha。其他主题保留既有纹理输出。
+        final scale = premultiply ? 1.0 : (outA > 0 ? 1.0 / outA : 0.0);
+        final outR = (sr * sa + br * ba * (1.0 - sa)) * scale;
+        final outG = (sg * sa + bg * ba * (1.0 - sa)) * scale;
+        final outB = (sb * sa + bb * ba * (1.0 - sa)) * scale;
 
         pixels[offset++] = (outR * 255).round().clamp(0, 255);
         pixels[offset++] = (outG * 255).round().clamp(0, 255);
@@ -1643,6 +1812,7 @@ class _FullscreenFollowDrawerOverlayState
   late final FullscreenFollowPanelViewController _panelViewController;
   late final bool _isMobile;
   late final bool _isAndroid;
+  late final bool _isWindows;
   late Widget _panel;
   late Worker _openWorker;
   late Animation<double> _slideAnimation;
@@ -1660,6 +1830,7 @@ class _FullscreenFollowDrawerOverlayState
       duration: _openDuration,
     )..addStatusListener(_onAnimStatus);
     _isAndroid = defaultTargetPlatform == TargetPlatform.android;
+    _isWindows = defaultTargetPlatform == TargetPlatform.windows;
     _isMobile = _isAndroid || defaultTargetPlatform == TargetPlatform.iOS;
     _panelViewController = FullscreenFollowPanelViewController();
     _panel = _buildPanel();
@@ -1718,6 +1889,14 @@ class _FullscreenFollowDrawerOverlayState
         Colors.white.withAlpha(6),
       );
     }
+    if (_isWindows) {
+      return (
+        _WindowsLightGlassPalette.panelBaseStart,
+        _WindowsLightGlassPalette.panelBaseEnd,
+        _WindowsLightGlassPalette.panelSheenStart,
+        _WindowsLightGlassPalette.panelSheenEnd,
+      );
+    }
     return (
       AppColors.lightSurface.withAlpha(_isAndroid ? 176 : 242),
       AppColors.lightCanvas.withAlpha(_isAndroid ? 206 : 248),
@@ -1736,6 +1915,7 @@ class _FullscreenFollowDrawerOverlayState
     _GlassGradientCache.panelImage(
       isDark: isDark,
       fromLeft: _isMobile,
+      premultiply: _isWindows && !isDark,
       baseStart: baseStart,
       baseEnd: baseEnd,
       sheenStart: sheenStart,
@@ -1956,6 +2136,7 @@ class _FullscreenFollowDrawerOverlayState
     final panelTex = _GlassGradientCache.panelImage(
       isDark: isDark,
       fromLeft: fromLeft,
+      premultiply: _isWindows && !isDark,
       baseStart: baseStart,
       baseEnd: baseEnd,
       sheenStart: sheenStart,
@@ -1987,7 +2168,9 @@ class _FullscreenFollowDrawerOverlayState
                 border: Border.all(
                   color: isDark
                       ? Colors.white.withAlpha(46)
-                      : AppColors.lightDivider,
+                      : (_isWindows
+                          ? _WindowsLightGlassPalette.panelBorder
+                          : AppColors.lightDivider),
                   width: 0.9,
                 ),
                 borderRadius: panelRadius,

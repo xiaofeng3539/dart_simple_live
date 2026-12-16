@@ -183,9 +183,9 @@ void main() {
 
     final held =
         await tester.startGesture(pivot, kind: PointerDeviceKind.mouse);
-    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 250));
     wheel(tester, pivot, dy: -250);
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     final zoomed = tester.getRect(video);
     expect(zoomed.width, greaterThan(bounds.width));
     expect((texture.localToGlobal(local) - pivot).distance, lessThan(.001));
@@ -240,13 +240,27 @@ void main() {
     await tester.pump();
     expect(fullscreen, 1);
     expect(taps, 1);
+    expect(longPresses, 0);
 
     final longPress = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await longPress.down(pivot, timeStamp: const Duration(seconds: 2));
-    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(kLongPressTimeout - const Duration(milliseconds: 1));
     expect(longPresses, 0);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(longPresses, 1);
+    wheel(tester, pivot, dy: -250);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.getRect(video), bounds);
     await longPress.up(timeStamp: const Duration(milliseconds: 2600));
     await tester.pump();
+    expect(longPresses, 1);
+    expect([taps, fullscreen], [1, 1]);
+
+    final moved =
+        await tester.startGesture(pivot, kind: PointerDeviceKind.mouse);
+    await moved.moveBy(const Offset(44, 20));
+    await tester.pump(kLongPressTimeout);
+    await moved.up();
     expect(longPresses, 1);
 
     final resize =

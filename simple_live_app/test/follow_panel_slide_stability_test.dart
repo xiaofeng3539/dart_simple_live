@@ -1,10 +1,15 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
@@ -116,6 +121,9 @@ Future<_Room> _pumpOpenDrawer(
   int usersCount = 9,
   int categoryCount = 1,
   Brightness brightness = Brightness.dark,
+  ThemeData? theme,
+  List<FollowUserTag> tags = const <FollowUserTag>[],
+  ValueListenable<Color>? videoBackdrop,
 }) async {
   tester.view.devicePixelRatio = dpr;
   tester.view.physicalSize = size;
@@ -133,23 +141,88 @@ Future<_Room> _pumpOpenDrawer(
   ];
   follows.followList.assignAll(users);
   follows.liveList.assignAll(users);
-  follows.followTagList.assignAll(<FollowUserTag>[]);
+  follows.followTagList.assignAll(tags);
 
   final room = _Room();
   room.fullScreenState.value = true;
 
   await tester.pumpWidget(GetMaterialApp(
-    theme: ThemeData(brightness: brightness),
+    theme: theme ?? ThemeData(brightness: brightness),
     navigatorObservers: [FlutterSmartDialog.observer],
     builder: FlutterSmartDialog.init(),
     home: Scaffold(
       body: Builder(
-        builder: (context) => buildFullControls(_VideoState(context), room),
+        builder: (context) {
+          final controls = buildFullControls(_VideoState(context), room);
+          if (videoBackdrop == null) return controls;
+          return RepaintBoundary(
+            key: const ValueKey('rendered-drawer'),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ValueListenableBuilder(
+                  valueListenable: videoBackdrop,
+                  builder: (_, color, __) => ColoredBox(color: color),
+                ),
+                controls,
+              ],
+            ),
+          );
+        },
       ),
     ),
   ));
   await tester.pump();
   return room;
+}
+
+double _contrastRatio(Color fg, Color bg) {
+  final l1 = fg.computeLuminance();
+  final l2 = bg.computeLuminance();
+  return (math.max(l1, l2) + 0.05) / (math.min(l1, l2) + 0.05);
+}
+
+Future<({ByteData pixels, int width, int height})> _pumpPanelBackdropPixels(
+  WidgetTester tester,
+) async {
+  for (var i = 0; i < 10; i++) {
+    final clip = find
+        .ancestor(
+          of: find.byType(FullscreenFollowPanel),
+          matching: find.byType(ClipRRect),
+        )
+        .first;
+    final stack = tester.widget<Stack>(
+      find.descendant(of: clip, matching: find.byType(Stack)).first,
+    );
+    final backdrop = ((stack.children.first as Positioned).child
+            as IgnorePointer)
+        .child;
+    if (backdrop is RawImage && backdrop.image != null) {
+      final image = backdrop.image!;
+      final pixels = await tester.runAsync(
+        () => image.toByteData(format: ui.ImageByteFormat.rawStraightRgba),
+      );
+      if (pixels != null) {
+        return (pixels: pixels, width: image.width, height: image.height);
+      }
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump();
+  }
+  fail('Expected baked RawImage backdrop texture to be decoded');
+}
+
+Color _pixelAt(ByteData pixels, int width, int x, int y) {
+  final offset = (y * width + x) * 4;
+  return Color.fromARGB(
+    pixels.getUint8(offset + 3),
+    pixels.getUint8(offset),
+    pixels.getUint8(offset + 1),
+    pixels.getUint8(offset + 2),
+  );
 }
 
 void main() {
@@ -557,4 +630,327 @@ void main() {
         .isNotEmpty;
     expect(hasLinearGradient, isFalse);
   });
+
+  testWidgets('Windows 浅色全屏关注抽屉全链路轻量半透明且对比度达标', (tester) async {
+    final backdrop = ValueNotifier(Colors.black);
+    addTearDown(backdrop.dispose);
+    final room = await _pumpOpenDrawer(
+      tester,
+      dpr: 1,
+      size: const Size(1920, 1080),
+      usersCount: 9,
+      categoryCount: 3,
+      theme: AppStyle.lightTheme,
+      videoBackdrop: backdrop,
+      tags: [
+        FollowUserTag(id: 'custom_1', tag: '常看', userId: ['huya_lol0']),
+      ],
+    );
+    room.openFollowDrawer();
+    await tester.pumpAndSettle();
+
+    final overlay = find.byType(FullscreenFollowDrawerOverlay);
+    expect(
+      find.descendant(of: overlay, matching: find.byType(BackdropFilter)),
+      findsNothing,
+    );
+    expect(
+      find
+          .descendant(
+            of: overlay,
+            matching: find.byWidgetPredicate((widget) {
+              if (widget is DecoratedBox) {
+                final decoration = widget.decoration;
+                return decoration is BoxDecoration &&
+                    decoration.gradient is LinearGradient;
+              }
+              return false;
+            }),
+          )
+          .evaluate(),
+      isEmpty,
+    );
+
+    final tex = await _pumpPanelBackdropPixels(tester);
+    final innerBottom = _pixelAt(tex.pixels, tex.width, 0, tex.height - 1);
+    final outerBottom =
+        _pixelAt(tex.pixels, tex.width, tex.width - 1, tex.height - 1);
+    expect(innerBottom.a, inInclusiveRange(0.37, 0.41));
+    expect(outerBottom.a, inInclusiveRange(0.39, 0.43));
+    expect(outerBottom.a, greaterThan(innerBottom.a));
+
+    final clip = find
+        .ancestor(
+          of: find.byType(FullscreenFollowPanel),
+          matching: find.byType(ClipRRect),
+        )
+        .first;
+    final stack = tester.widget<Stack>(
+      find.descendant(of: clip, matching: find.byType(Stack)).first,
+    );
+    final foregroundBox = stack.children[1] as DecoratedBox;
+    final borderColor =
+        (foregroundBox.decoration as BoxDecoration).border!.top.color;
+    expect(borderColor.a, lessThan(0.70));
+
+    final dividers = tester.widgetList<Divider>(
+      find.descendant(
+        of: find.byType(FullscreenFollowPanel),
+        matching: find.byType(Divider),
+      ),
+    );
+    expect(dividers, isNotEmpty);
+    for (final divider in dividers) {
+      expect(divider.color!.a, lessThan(0.25));
+    }
+
+    final searchField =
+        tester.widget<TextField>(find.byKey(const ValueKey('fs-search-field')));
+    final searchFill = searchField.decoration!.fillColor!;
+    final searchHover = searchField.decoration!.hoverColor!;
+    final searchRim =
+        (searchField.decoration!.enabledBorder! as OutlineInputBorder)
+            .borderSide
+            .color;
+    expect(searchFill.a, lessThan(0.40));
+    expect(searchHover.a, lessThan(0.40));
+    expect(searchRim.a, lessThan(0.25));
+
+    final filterBar = find.byKey(const ValueKey('fs-status-filter-bar'));
+    final filterContainers = tester
+        .widgetList<Container>(
+          find.descendant(of: filterBar, matching: find.byType(Container)),
+        )
+        .toList();
+    expect(filterContainers.length, 2);
+    final selectedPillColor =
+        (filterContainers[0].decoration! as BoxDecoration).color!;
+    final unselectedPillColor =
+        (filterContainers[1].decoration! as BoxDecoration).color!;
+    expect(selectedPillColor.a, inInclusiveRange(0.40, 0.55));
+    expect(unselectedPillColor.a, inInclusiveRange(0.18, 0.32));
+    for (final inkWell in tester.widgetList<InkWell>(
+      find.descendant(of: filterBar, matching: find.byType(InkWell)),
+    )) {
+      expect(inkWell.hoverColor!.a, lessThan(0.45));
+      expect(inkWell.focusColor!.a, lessThan(0.45));
+    }
+
+    final categoryBar = find.byKey(const ValueKey('fs-category-filter-bar'));
+    final categoryBoxes = tester
+        .widgetList<DecoratedBox>(
+          find.descendant(of: categoryBar, matching: find.byType(DecoratedBox)),
+        )
+        .toList();
+    expect(categoryBoxes.length, greaterThanOrEqualTo(2));
+    final selectedChipColor =
+        (categoryBoxes[0].decoration as BoxDecoration).color!;
+    final unselectedChipColor =
+        (categoryBoxes[1].decoration as BoxDecoration).color!;
+    expect(selectedChipColor.a, inInclusiveRange(0.40, 0.55));
+    expect(unselectedChipColor.a, inInclusiveRange(0.18, 0.35));
+    for (final inkWell in tester.widgetList<InkWell>(
+      find.descendant(of: categoryBar, matching: find.byType(InkWell)),
+    )) {
+      expect(inkWell.hoverColor!.a, lessThan(0.45));
+      expect(inkWell.focusColor!.a, lessThan(0.45));
+    }
+
+    final normalCard = find.widgetWithText(FollowUserItem, 'lol0');
+    final playingCard = find.widgetWithText(FollowUserItem, 'lol1');
+    final normalInk = tester.widget<Ink>(
+      find.descendant(of: normalCard, matching: find.byType(Ink)).first,
+    );
+    final normalDeco = normalInk.decoration! as BoxDecoration;
+    final normalCardColor = normalDeco.color!;
+    expect(normalCardColor.a, inInclusiveRange(0.20, 0.24));
+    expect(normalDeco.border!.top.color.a, lessThan(0.25));
+    final normalInkWell = tester.widget<InkWell>(
+      find.descendant(of: normalCard, matching: find.byType(InkWell)).first,
+    );
+    expect(normalInkWell.hoverColor!.a, lessThan(0.45));
+    expect(normalInkWell.focusColor!.a, lessThan(0.45));
+
+    final avatarRim = tester.widget<Container>(
+      find
+          .descendant(
+            of: normalCard,
+            matching: find.byWidgetPredicate((w) =>
+                w is Container &&
+                w.decoration is BoxDecoration &&
+                (w.decoration! as BoxDecoration).shape == BoxShape.circle),
+          )
+          .first,
+    );
+    expect(
+      (avatarRim.decoration! as BoxDecoration).border!.top.color.a,
+      lessThan(0.25),
+    );
+
+    final playingInk = tester.widget<Ink>(
+      find.descendant(of: playingCard, matching: find.byType(Ink)).first,
+    );
+    final playingDeco = playingInk.decoration! as BoxDecoration;
+    final playingCardColor = playingDeco.color!;
+    expect(playingCardColor.a, inInclusiveRange(0.30, 0.36));
+    expect(playingDeco.border!.top.color.a, inInclusiveRange(0.55, 0.75));
+
+    // 以面板最通透的内侧边缘叠加纯黑视频作为最苛刻背景检验 WCAG 对比度。
+    final panelOverBlack = Color.alphaBlend(innerBottom, Colors.black);
+    final headerTitle = tester.widget<Text>(find.text('关注列表'));
+    expect(
+      _contrastRatio(
+        headerTitle.style!.color!,
+        Color.alphaBlend(headerTitle.style!.backgroundColor!, panelOverBlack),
+      ),
+      greaterThanOrEqualTo(4.5),
+    );
+    final groupTitle = tester.widget<Text>(find.text('分类 0 3人'));
+    expect(
+      _contrastRatio(
+        groupTitle.style!.color!,
+        Color.alphaBlend(groupTitle.style!.backgroundColor!, panelOverBlack),
+      ),
+      greaterThanOrEqualTo(4.5),
+    );
+
+    final normalOverBlack = Color.alphaBlend(normalCardColor, panelOverBlack);
+    final normalTitle = tester.widget<Text>(
+      find.descendant(of: normalCard, matching: find.text('lol0')),
+    );
+    expect(
+      _contrastRatio(normalTitle.style!.color!, normalOverBlack),
+      greaterThanOrEqualTo(4.5),
+    );
+    final normalMetaSpan = tester
+        .widgetList<Text>(
+          find.descendant(of: normalCard, matching: find.byType(Text)),
+        )
+        .map((t) => t.textSpan)
+        .whereType<TextSpan>()
+        .firstWhere((span) => span.text == Sites.allSites['huya']!.name);
+    expect(
+      _contrastRatio(normalMetaSpan.style!.color!, normalOverBlack),
+      greaterThanOrEqualTo(4.5),
+    );
+
+    final playingOverBlack = Color.alphaBlend(playingCardColor, panelOverBlack);
+    final playingSpan = tester
+        .widgetList<Text>(
+          find.descendant(of: playingCard, matching: find.byType(Text)),
+        )
+        .map((t) => t.textSpan)
+        .whereType<TextSpan>()
+        .expand((root) => root.children ?? const <InlineSpan>[])
+        .whereType<TextSpan>()
+        .firstWhere((span) => (span.text ?? '').contains('正在观看'));
+    expect(
+      _contrastRatio(playingSpan.style!.color!, playingOverBlack),
+      greaterThanOrEqualTo(4.5),
+    );
+    final playingIcon = tester.widget<Icon>(
+      find.descendant(
+        of: playingCard,
+        matching: find.byIcon(Icons.play_arrow_rounded),
+      ),
+    );
+    expect(
+      _contrastRatio(playingIcon.color!, playingOverBlack),
+      greaterThanOrEqualTo(4.5),
+    );
+
+    final searchOverBlack = Color.alphaBlend(searchFill, panelOverBlack);
+    expect(
+      _contrastRatio(searchField.decoration!.hintStyle!.color!, searchOverBlack),
+      greaterThanOrEqualTo(4.5),
+    );
+
+    final selectedChipText = tester.widget<Text>(
+      find.descendant(of: categoryBar, matching: find.text('全部分类')),
+    );
+    expect(
+      _contrastRatio(
+        selectedChipText.style!.color!,
+        Color.alphaBlend(selectedChipColor, panelOverBlack),
+      ),
+      greaterThanOrEqualTo(4.5),
+    );
+    final unselectedChipText = tester.widget<Text>(
+      find.descendant(of: categoryBar, matching: find.text('分类 0 3')),
+    );
+    expect(
+      _contrastRatio(
+        unselectedChipText.style!.color!,
+        Color.alphaBlend(unselectedChipColor, panelOverBlack),
+      ),
+      greaterThanOrEqualTo(4.5),
+    );
+
+    // Read what Flutter actually composites, including the video scrim.
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(const ValueKey('rendered-drawer')),
+    );
+    final panel = tester.getRect(overlay);
+    final emptyPanel = Offset(panel.right - 72, panel.bottom - 32);
+    final card = tester.getRect(normalCard);
+    final cardBackground = Offset(card.right - 12, card.bottom - 12);
+    Future<List<Color>> capture() async {
+      final colors = await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        try {
+          final bytes = (await image.toByteData())!;
+          return [
+            for (final point in [emptyPanel, cardBackground])
+              _pixelAt(bytes, image.width, point.dx.floor(), point.dy.floor()),
+          ];
+        } finally {
+          image.dispose();
+        }
+      });
+      return colors!;
+    }
+
+    final overBlack = await capture();
+    backdrop.value = Colors.white;
+    await tester.pump();
+    final overWhite = await capture();
+    expect(overBlack.first.r, lessThan(0.50));
+    expect(overWhite.first.r - overBlack.first.r, greaterThan(0.50));
+    expect(overWhite.last.r - overBlack.last.r, greaterThan(0.36));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('Windows 深色全屏关注抽屉材质保持基线不变', (tester) async {
+    final room = await _pumpOpenDrawer(
+      tester,
+      dpr: 1,
+      size: const Size(1920, 1080),
+      theme: AppStyle.darkTheme,
+    );
+    room.openFollowDrawer();
+    await tester.pumpAndSettle();
+
+    final tex = await _pumpPanelBackdropPixels(tester);
+    final innerBottom = _pixelAt(tex.pixels, tex.width, 0, tex.height - 1);
+    final outerBottom =
+        _pixelAt(tex.pixels, tex.width, tex.width - 1, tex.height - 1);
+    expect(innerBottom.a, inInclusiveRange(0.63, 0.68));
+    expect(outerBottom.a, inInclusiveRange(0.77, 0.82));
+
+    final normalCard = find.widgetWithText(FollowUserItem, 'lol0');
+    final playingCard = find.widgetWithText(FollowUserItem, 'lol1');
+    final normalInk = tester.widget<Ink>(
+      find.descendant(of: normalCard, matching: find.byType(Ink)).first,
+    );
+    expect(
+      (normalInk.decoration! as BoxDecoration).color,
+      const Color.fromARGB(120, 26, 33, 46),
+    );
+    final playingInk = tester.widget<Ink>(
+      find.descendant(of: playingCard, matching: find.byType(Ink)).first,
+    );
+    expect(
+      (playingInk.decoration! as BoxDecoration).color,
+      AppStyle.darkTheme.colorScheme.primary.withAlpha(76),
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }

@@ -13,6 +13,32 @@ import 'package:simple_live_app/widgets/net_image.dart';
 import 'package:simple_live_app/widgets/room_entry_warmup.dart';
 import 'dart:ui' as ui;
 
+class FollowUserItemLightGlassPalette {
+  final Color cardColor;
+  final Color playingCardColor;
+  final Color cardBorderColor;
+  final Color playingBorderColor;
+  final Color hoverColor;
+  final Color avatarBorderColor;
+  final Color titleColor;
+  final Color metaColor;
+  final Color playingAccentColor;
+  final Color offlineDotColor;
+
+  const FollowUserItemLightGlassPalette({
+    required this.cardColor,
+    required this.playingCardColor,
+    required this.cardBorderColor,
+    required this.playingBorderColor,
+    required this.hoverColor,
+    required this.avatarBorderColor,
+    required this.titleColor,
+    required this.metaColor,
+    required this.playingAccentColor,
+    required this.offlineDotColor,
+  });
+}
+
 class FollowUserItemCompactStyle {
   final double avatarSize;
   final double titleFontSize;
@@ -24,6 +50,7 @@ class FollowUserItemCompactStyle {
   final double avatarSpacing;
   final bool outlined;
   final bool glassSurface;
+  final FollowUserItemLightGlassPalette? lightGlassPalette;
 
   const FollowUserItemCompactStyle({
     required this.avatarSize,
@@ -36,11 +63,13 @@ class FollowUserItemCompactStyle {
     this.avatarSpacing = 10.0,
     this.outlined = false,
     this.glassSurface = false,
+    this.lightGlassPalette,
   });
 
   FollowUserItemCompactStyle copyWith({
     bool? showStatusText,
     bool? glassSurface,
+    FollowUserItemLightGlassPalette? lightGlassPalette,
   }) {
     return FollowUserItemCompactStyle(
       avatarSize: avatarSize,
@@ -53,6 +82,7 @@ class FollowUserItemCompactStyle {
       avatarSpacing: avatarSpacing,
       outlined: outlined,
       glassSurface: glassSurface ?? this.glassSurface,
+      lightGlassPalette: lightGlassPalette ?? this.lightGlassPalette,
     );
   }
 }
@@ -221,6 +251,8 @@ class FollowUserItem extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    final lightGlass =
+        style.glassSurface && !isDark ? style.lightGlassPalette : null;
     final radius = BorderRadius.circular(style.borderRadius);
     final showPlayingFirst = playing && playingLabelFirst;
 
@@ -230,10 +262,13 @@ class FollowUserItem extends StatelessWidget {
             ? (isDark
                 ? colorScheme.primary.withAlpha(76)
                 : lightGlassCardColor ??
+                    lightGlass?.playingCardColor ??
                     AppColors.lightSelected.withAlpha(220))
             : (isDark
                 ? const Color.fromARGB(120, 26, 33, 46)
-                : lightGlassCardColor ?? AppColors.lightSurface.withAlpha(215)))
+                : lightGlassCardColor ??
+                    lightGlass?.cardColor ??
+                    AppColors.lightSurface.withAlpha(215)))
         : (playing
             ? (isDark
                 ? colorScheme.primary.withAlpha(30)
@@ -253,10 +288,10 @@ class FollowUserItem extends StatelessWidget {
             color: playing
                 ? (isDark
                     ? colorScheme.primary.withAlpha(195)
-                    : AppColors.lightAccent)
+                    : lightGlass?.playingBorderColor ?? AppColors.lightAccent)
                 : (isDark
                     ? Colors.white.withAlpha(24)
-                    : AppColors.lightDivider),
+                    : lightGlass?.cardBorderColor ?? AppColors.lightDivider),
             width: playing ? 1.1 : 0.6,
           )
         : (playing
@@ -275,24 +310,29 @@ class FollowUserItem extends StatelessWidget {
                   )
                 : null));
     final titleColor = style.glassSurface
-        ? (isDark ? Colors.white.withAlpha(248) : AppColors.lightText)
+        ? (isDark
+            ? Colors.white.withAlpha(248)
+            : lightGlass?.titleColor ?? AppColors.lightText)
         : null;
     final metaColor = style.glassSurface
         ? (isDark
             ? Colors.white.withAlpha(196)
-            : lightGlassCardColor == null
-                ? AppColors.lightSecondaryText
-                : Color.lerp(
-                    AppColors.lightSecondaryText,
-                    AppColors.lightText,
-                    0.55,
-                  ))
+            : lightGlass?.metaColor ??
+                (lightGlassCardColor == null
+                    ? AppColors.lightSecondaryText
+                    : Color.lerp(
+                        AppColors.lightSecondaryText,
+                        AppColors.lightText,
+                        0.55,
+                      )))
         : AppColors.secondaryText(context);
     final hoverColor = style.glassSurface
         ? (isDark
             ? Colors.white.withAlpha(28)
-            : AppColors.lightHover.withAlpha(225))
+            : lightGlass?.hoverColor ?? AppColors.lightHover.withAlpha(225))
         : (isDark ? colorScheme.onSurface.withAlpha(16) : AppColors.lightHover);
+    final playingAccentColor =
+        lightGlass?.playingAccentColor ?? colorScheme.primary;
 
     final avatar = NetImage(
       item.face,
@@ -315,6 +355,7 @@ class FollowUserItem extends StatelessWidget {
         onTap: onTap,
         onLongPress: onLongPress,
         hoverColor: hoverColor,
+        focusColor: lightGlass?.hoverColor,
         borderRadius: radius,
         child: Padding(
           padding: style.padding,
@@ -327,7 +368,8 @@ class FollowUserItem extends StatelessWidget {
                     border: Border.all(
                       color: isDark
                           ? Colors.white.withAlpha(36)
-                          : AppColors.lightDivider,
+                          : lightGlass?.avatarBorderColor ??
+                              AppColors.lightDivider,
                       width: 0.8,
                     ),
                   ),
@@ -376,7 +418,8 @@ class FollowUserItem extends StatelessWidget {
                                     ? Colors.green
                                     : (isDark
                                         ? Colors.grey
-                                        : colorScheme.outline),
+                                        : lightGlass?.offlineDotColor ??
+                                            colorScheme.outline),
                                 borderRadius: AppStyle.radius12,
                               ),
                             ),
@@ -390,7 +433,8 @@ class FollowUserItem extends StatelessWidget {
                                       ? (status == 2
                                           ? (isDark
                                               ? Colors.white.withAlpha(220)
-                                              : colorScheme.onSurface)
+                                              : lightGlass?.titleColor ??
+                                                  colorScheme.onSurface)
                                           : (isDark
                                               ? Colors.white.withAlpha(150)
                                               : metaColor))
@@ -428,7 +472,7 @@ class FollowUserItem extends StatelessWidget {
                                           : ' · 正在观看',
                                       style: TextStyle(
                                         fontSize: style.metaFontSize,
-                                        color: colorScheme.primary,
+                                        color: playingAccentColor,
                                         fontWeight: FontWeight.bold,
                                       ),
                                     )
@@ -464,7 +508,7 @@ class FollowUserItem extends StatelessWidget {
                 Icon(
                   Icons.play_arrow_rounded,
                   size: style.avatarSize >= 42 ? 18 : 16,
-                  color: colorScheme.primary,
+                  color: playingAccentColor,
                 ),
               ],
             ],
