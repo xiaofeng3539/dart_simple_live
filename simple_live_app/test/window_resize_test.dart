@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
@@ -6,7 +7,9 @@ import 'package:simple_live_app/app/app_style.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
+import 'package:simple_live_app/modules/live_room/danmaku_composer.dart';
 import 'package:simple_live_app/modules/live_room/live_room_page.dart';
+import 'package:simple_live_app/modules/live_room/windows_live_room_row.dart';
 import 'package:simple_live_app/services/window_appearance_controller.dart';
 import 'package:simple_live_app/widgets/live_message_content.dart';
 import 'package:simple_live_app/widgets/mobile_material_background.dart';
@@ -304,7 +307,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 16));
       final videoRect = tester.getRect(find.byKey(const ValueKey('video')));
       final chatRect = tester.getRect(find.byKey(const ValueKey('chat')));
+      final divider =
+          find.byKey(const ValueKey('windows-room-sidebar-divider'));
       expect(videoRect.right, chatRect.left);
+      if (divider.evaluate().isNotEmpty) {
+        expect(tester.getCenter(divider).dx, chatRect.left);
+      }
       expect(chatRect.width, 300);
       expect(videoRect.bottom, chatRect.bottom);
     }
@@ -326,6 +334,64 @@ void main() {
     page.chatTick.value++;
     await tester.pump();
     expect(page.videoPaints, videoPaints);
+  });
+
+  testWidgets('Windows 侧栏拖到下限后主播栏及弹幕输入框仍可用', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(520, 430);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final room = _Room();
+    room.followed.value = true;
+    room.detail.value = LiveRoomDetail(
+      roomId: '1',
+      title: '测试直播间',
+      cover: '',
+      userName: '正在直播的测试主播',
+      userAvatar: '',
+      online: 12345,
+      status: true,
+      url: '',
+    );
+    final draft = TextEditingController();
+    addTearDown(draft.dispose);
+    final page = _RealChatAreaPage(room);
+    await tester.pumpWidget(MaterialApp(
+      theme: AppStyle.lightTheme,
+      home: Scaffold(
+        body: WindowsLiveRoomRow(
+          video: const Expanded(child: SizedBox.expand()),
+          sidebar: Column(
+            children: [
+              Builder(builder: page.buildUserProfile),
+              const Spacer(),
+              DanmakuComposer(draft: draft, send: () async => true),
+            ],
+          ),
+          resizable: true,
+        ),
+      ),
+    ));
+    await tester.drag(
+      find.byKey(const ValueKey('windows-room-sidebar-divider')),
+      const Offset(48, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    final sidebar = find.byKey(const ValueKey('windows-room-sidebar'));
+    final input = find.byType(TextField);
+    final name = find.text('正在直播的测试主播');
+    final follow = find.text('已关注');
+    final heat = find.text('1.2万');
+    expect(tester.getSize(sidebar).width, 288);
+    expect(tester.getSize(name).width, greaterThanOrEqualTo(24));
+    expect(tester.getRect(follow).right, lessThan(tester.getRect(heat).left));
+    expect(tester.getRect(heat).right, lessThan(tester.getRect(sidebar).right));
+    expect(tester.getSize(input).width, greaterThanOrEqualTo(140));
+    await tester.enterText(input, '测试弹幕');
+    expect(draft.text, '测试弹幕');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('跨横竖布局边界时仍更新布局，再缩放不重复构造', (tester) async {

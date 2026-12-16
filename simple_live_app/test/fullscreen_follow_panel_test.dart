@@ -12,6 +12,7 @@ import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/follow_user_tag.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
+import 'package:simple_live_app/modules/live_room/live_room_page.dart';
 import 'package:simple_live_app/modules/live_room/player/fullscreen_follow_panel.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controls.dart';
 import 'package:simple_live_app/services/follow_service.dart';
@@ -150,6 +151,84 @@ void main() {
     final settings = Get.put<AppSettingsController>(_Settings());
     settings.siteSort.assignAll(['huya', 'douyin', 'bilibili', 'douyu']);
   });
+
+  testWidgets('Android 非全屏关注双列分组，并与全屏共享分类和当前主播',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 450);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final follows = Get.put<FollowService>(_Follows()) as _Follows;
+    _seedFollows(follows);
+    final extra = [
+      for (var i = 0; i < 40; i++)
+        _user('long-streamer-name-$i', 'huya', '英雄联盟', 2),
+    ];
+    follows.followList.addAll(extra);
+    follows.liveList.addAll(extra);
+    final room = Get.put<LiveRoomController>(_Room()) as _Room;
+    await tester.pumpWidget(GetMaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          height: 220,
+          child: Stack(children: [
+            const LiveRoomPage().buildFollowList(),
+            FullscreenFollowDrawerOverlay(controller: room),
+          ]),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final first = find.widgetWithText(FollowUserItem, 'lol1');
+    final second = find.widgetWithText(FollowUserItem, 'lol2');
+    expect(tester.getTopLeft(first).dy, tester.getTopLeft(second).dy);
+    expect(tester.getTopLeft(first).dx, lessThan(tester.getTopLeft(second).dx));
+    expect(tester.widget<FollowUserItem>(first).playing, isTrue);
+    final currentLabel = tester.widgetList<Text>(
+      find.descendant(of: first, matching: find.byType(Text)),
+    );
+    expect(
+      currentLabel.any(
+        (text) => text.textSpan?.toPlainText().startsWith('正在观看 · ') ?? false,
+      ),
+      isTrue,
+    );
+
+    final categories = find.byKey(const ValueKey('fs-category-filter-bar'));
+    final categoryTop = tester.getTopLeft(categories).dy;
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -150));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(categories).dy, categoryTop);
+    await tester.tap(_categoryChip('无畏契约 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('无畏契约 1人'), findsNothing);
+    expect(find.byType(FollowUserItem), findsOneWidget);
+
+    room.openFollowDrawer();
+    await tester.pumpAndSettle();
+    final drawer = find.byType(FullscreenFollowDrawerOverlay);
+    final drawerCards =
+        find.descendant(of: drawer, matching: find.byType(FollowUserItem));
+    expect(drawerCards, findsOneWidget);
+    expect(tester.widget<FollowUserItem>(drawerCards).item.roomId, 'val1');
+    await tester.tap(find.descendant(
+      of: drawer,
+      matching: find.text('全部分类'),
+    ));
+    await tester.pumpAndSettle();
+    room.closeFollowDrawer();
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(FollowUserItem, 'lol1'), findsOneWidget);
+    await tester.tap(_categoryChip('无畏契约 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FollowUserItem, 'val1'));
+    await tester.pumpAndSettle();
+    expect(room.resetRooms.single.$2, 'val1');
+    expect(tester.widget<FollowUserItem>(find.byType(FollowUserItem)).playing,
+        isTrue);
+    expect(follows.loadCount, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;

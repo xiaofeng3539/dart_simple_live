@@ -23,6 +23,8 @@ class LocalStorageService extends GetxService {
 
   /// 关注页默认状态：0 全部、1 直播中、2 未开播（不保存临时筛选）。
   static const String kFollowDefaultFilter = "FollowDefaultFilter";
+  static const String kWindowsLiveRoomSidebarWidth =
+      "WindowsLiveRoomSidebarWidth";
 
   /// 关注列表最近一次开播状态快照（本地冷启动秒开用，不上传 WebDAV）。
   static const String kFollowStatusSnapshot = "FollowStatusSnapshot";

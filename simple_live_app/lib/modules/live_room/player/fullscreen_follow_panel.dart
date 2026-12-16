@@ -63,6 +63,7 @@ FullscreenFollowLayout computeFullscreenFollowLayout(
   Size screenSize,
   EdgeInsets padding, {
   required bool isMobile,
+  bool roomTab = false,
 }) {
   final usableWidth =
       (screenSize.width - padding.left - padding.right).clamp(180.0, double.infinity);
@@ -105,31 +106,34 @@ FullscreenFollowLayout computeFullscreenFollowLayout(
   final panelWidth = (usableWidth * 0.52)
       .clamp(280.0, 520.0)
       .clamp(240.0, maxPanelWidth);
-  const horizontalPadding = 10.0;
-  const itemSpacing = 8.0;
-  const rowSpacing = 6.0;
-  const sectionSpacing = 12.0;
+  final horizontalPadding = roomTab ? 8.0 : 10.0;
+  final itemSpacing = roomTab ? 6.0 : 8.0;
+  final rowSpacing = roomTab ? 4.0 : 6.0;
+  final sectionSpacing = roomTab ? 8.0 : 12.0;
   final innerWidth = panelWidth - horizontalPadding * 2;
   return FullscreenFollowLayout(
     isMobile: true,
     panelWidth: panelWidth.toDouble(),
-    crossAxisCount: computeFullscreenFollowColumns(innerWidth, isMobile: true),
+    crossAxisCount:
+        roomTab ? 2 : computeFullscreenFollowColumns(innerWidth, isMobile: true),
     horizontalPadding: horizontalPadding,
     itemSpacing: itemSpacing,
     rowSpacing: rowSpacing,
     sectionSpacing: sectionSpacing,
-    cardHeight: 52.0,
+    cardHeight: roomTab ? 44.0 : 52.0,
     groupTitleFontSize: 13.5,
     headerHeight: 42.0,
     filterFontSize: 11.5,
-    compactStyle: const FollowUserItemCompactStyle(
-      avatarSize: 32,
-      titleFontSize: 12.5,
-      metaFontSize: 10.5,
+    compactStyle: FollowUserItemCompactStyle(
+      avatarSize: roomTab ? 27 : 32,
+      titleFontSize: roomTab ? 12 : 12.5,
+      metaFontSize: roomTab ? 10 : 10.5,
       siteLogoSize: 13,
-      padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      borderRadius: 9,
-      avatarSpacing: 8,
+      padding: roomTab
+          ? const EdgeInsets.symmetric(horizontal: 6, vertical: 4)
+          : const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      borderRadius: roomTab ? 8 : 9,
+      avatarSpacing: roomTab ? 6 : 8,
       outlined: false,
     ),
   );
@@ -222,11 +226,13 @@ class _FollowRowEntry {
 }
 
 class _FollowRows {
-  _FollowRows(_FollowGroups data, int columns) {
+  _FollowRows(_FollowGroups data, int columns, {required bool showHeadings}) {
     final groups = data.groups;
     for (var i = 0; i < groups.length; i++) {
       final group = groups[i];
-      rows.add(_FollowRowEntry(group, i, -1, isLastInGroup: false));
+      if (showHeadings) {
+        rows.add(_FollowRowEntry(group, i, -1, isLastInGroup: false));
+      }
       final count = group.value.length;
       for (var offset = 0; offset < count; offset += columns) {
         rows.add(
@@ -251,6 +257,7 @@ class FullscreenFollowPanel extends StatefulWidget {
   final void Function(Site site, String roomId) onSelectRoom;
   final VoidCallback? onClose;
   final bool showHeader;
+  final bool roomTab;
   final bool glassSurface;
   final FullscreenFollowPanelViewController? viewController;
   final double listCacheExtent;
@@ -264,6 +271,7 @@ class FullscreenFollowPanel extends StatefulWidget {
     required this.onSelectRoom,
     this.onClose,
     this.showHeader = true,
+    this.roomTab = false,
     this.glassSurface = false,
     this.viewController,
     this.listCacheExtent = 260.0,
@@ -279,9 +287,19 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
     FollowUserTag(id: '1', tag: '直播中', userId: []),
   ];
 
-  String _selectedFilterId = '1';
-  String? _selectedCategory;
-  final List<String> _categoryOrder = [];
+  ({String filterId, String? category}) _localSelection =
+      (filterId: '1', category: null);
+  final List<String> _localCategoryOrder = [];
+  bool get _usesRoomSelection =>
+      widget.isMobile && defaultTargetPlatform == TargetPlatform.android;
+  ({String filterId, String? category}) get _selection => _usesRoomSelection
+      ? widget.controller.roomFollowSelection.value
+      : _localSelection;
+  String get _selectedFilterId => _selection.filterId;
+  String? get _selectedCategory => _selection.category;
+  List<String> get _categoryOrder => _usesRoomSelection
+      ? widget.controller.roomFollowCategoryOrder
+      : _localCategoryOrder;
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
@@ -290,6 +308,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
   late final FollowService _service;
   late final Worker _sourceWorker;
   late Worker _activeRoomWorker;
+  Worker? _selectionWorker;
   final _bodyRevision = ValueNotifier<int>(0);
   Timer? _hiddenFlushTimer;
   bool _sourceDirty = true;
@@ -303,7 +322,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
   _FollowGroups? _allGroups;
   _FollowGroups? _visibleGroups;
   (String?, String)? _visibleKey;
-  (_FollowGroups, int)? _rowsKey;
+  (_FollowGroups, int, bool)? _rowsKey;
   _FollowRows? _rows;
 
   bool get _isTransitioning =>
@@ -339,6 +358,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
     }
     if (!identical(oldWidget.controller, widget.controller)) {
       _activeRoomWorker.dispose();
+      _selectionWorker?.dispose();
       _attachRoomWorker();
       _roomDirty = true;
       _scheduleBodyUpdate();
@@ -353,6 +373,22 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
       _roomDirty = true;
       _scheduleBodyUpdate();
     });
+    if (_usesRoomSelection) {
+      _selectionWorker = ever(widget.controller.roomFollowSelection, (_) {
+        setState(() {});
+        _jumpToTop();
+      });
+    }
+  }
+
+  void _select(String filterId, String? category) {
+    final next = (filterId: filterId, category: category);
+    if (_usesRoomSelection) {
+      widget.controller.roomFollowSelection.value = next;
+    } else {
+      setState(() => _localSelection = next);
+      _jumpToTop();
+    }
   }
 
   void _attachViewController() {
@@ -409,14 +445,16 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
   void _resetView() {
     final hadFilterState = _searchQuery.isNotEmpty ||
         _searchController.text.isNotEmpty ||
-        _selectedCategory != null ||
+        (!_usesRoomSelection && _selectedCategory != null) ||
         _mobileSearchVisible;
     _searchController.clear();
     _searchFocusNode.unfocus();
     if (hadFilterState) {
       setState(() {
         _searchQuery = '';
-        _selectedCategory = null;
+        if (!_usesRoomSelection) {
+          _localSelection = (filterId: _selectedFilterId, category: null);
+        }
         _mobileSearchVisible = false;
       });
     }
@@ -430,6 +468,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
     _detachViewController(widget.viewController);
     _sourceWorker.dispose();
     _activeRoomWorker.dispose();
+    _selectionWorker?.dispose();
     _bodyRevision.dispose();
     _scrollController.dispose();
     _searchController.dispose();
@@ -532,16 +571,17 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
     return _visibleGroups!;
   }
 
-  _FollowRows _rowsFor(_FollowGroups data, int columns) {
+  _FollowRows _rowsFor(_FollowGroups data, int columns, bool showHeadings) {
     final cachedKey = _rowsKey;
     if (cachedKey != null &&
         identical(cachedKey.$1, data) &&
         cachedKey.$2 == columns &&
+        cachedKey.$3 == showHeadings &&
         _rows != null) {
       return _rows!;
     }
-    _rowsKey = (data, columns);
-    return _rows = _FollowRows(data, columns);
+    _rowsKey = (data, columns, showHeadings);
+    return _rows = _FollowRows(data, columns, showHeadings: showHeadings);
   }
 
   Color _glassDividerColor(BuildContext context, {bool section = false}) {
@@ -572,6 +612,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
       MediaQuery.sizeOf(context),
       MediaQuery.paddingOf(context),
       isMobile: widget.isMobile,
+      roomTab: widget.roomTab,
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -847,7 +888,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
     return Obx(() {
       final tags = _allFilterTags(FollowService.instance);
       final hasCustomTags = tags.length > 1;
-      if (!hasCustomTags && widget.showHeader) {
+      if (!hasCustomTags && (widget.showHeader || widget.roomTab)) {
         return const SizedBox.shrink();
       }
       final activeId =
@@ -912,8 +953,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
                         borderRadius: AppStyle.radius24,
                         onTap: () {
                           if (_selectedFilterId == option.id) return;
-                          setState(() => _selectedFilterId = option.id);
-                          _jumpToTop();
+                          _select(option.id, _selectedCategory);
                         },
                         child: Container(
                           padding: EdgeInsets.symmetric(
@@ -943,7 +983,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
               )
             else
               const Spacer(),
-            if (!widget.showHeader) ...[
+            if (!widget.showHeader && !widget.roomTab) ...[
               const SizedBox(width: 4),
               if (widget.isMobile) _buildMobileSearchButton(),
               _buildRefreshButton(size: 18),
@@ -1047,19 +1087,20 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
                 selected: effectiveCategory == null,
                 onTap: () {
                   if (_selectedCategory == null) return;
-                  setState(() => _selectedCategory = null);
-                  _jumpToTop();
+                  _select(_selectedFilterId, null);
                 },
               );
             }
             final group = groups[index - 1];
+            final count = widget.roomTab
+                ? group.value.where((user) => _liveIds.contains(user.id)).length
+                : group.value.length;
             return buildChip(
-              label: '${group.key} ${group.value.length}',
+              label: '${group.key} $count',
               selected: effectiveCategory == group.key,
               onTap: () {
                 final next = effectiveCategory == group.key ? null : group.key;
-                setState(() => _selectedCategory = next);
-                _jumpToTop();
+                _select(_selectedFilterId, next);
               },
             );
           },
@@ -1085,6 +1126,7 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
       compactStyle: cardStyle,
       deferAvatarFetch: deferAvatarFetch,
       playing: playing,
+      playingLabelFirst: widget.roomTab,
       lightGlassCardColor: androidGlass
           ? (playing ? AppColors.lightSelected : AppColors.lightSurface)
               .withAlpha(playing ? 140 : 120)
@@ -1121,12 +1163,13 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
           showStatusText: _activeFilterId != '1',
           glassSurface: widget.glassSurface,
         );
-        final hasFilterBar = _tags.length > 1 || !widget.showHeader;
+        final hasFilterBar =
+            _tags.length > 1 || (!widget.showHeader && !widget.roomTab);
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (allData.groups.length >= 2)
+            if (widget.roomTab || allData.groups.length >= 2)
               _buildCategoryBar(
                 context,
                 layout,
@@ -1136,18 +1179,26 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
               ),
             Expanded(
               child: RefreshIndicator(
-                onRefresh: _service.loadData,
+                onRefresh: widget.roomTab
+                    ? () => _service.refreshManual()
+                    : _service.loadData,
                 child: RepaintBoundary(
                   child: LayoutBuilder(
                     builder: (_, constraints) {
                       final innerWidth =
                           (constraints.maxWidth - layout.horizontalPadding * 2)
                               .clamp(0.0, double.infinity);
-                      final cols = computeFullscreenFollowColumns(
-                        innerWidth,
-                        isMobile: widget.isMobile,
+                      final cols = widget.roomTab
+                          ? 2
+                          : computeFullscreenFollowColumns(
+                              innerWidth,
+                              isMobile: widget.isMobile,
+                            );
+                      final rowsModel = _rowsFor(
+                        visibleData,
+                        cols,
+                        !widget.roomTab || effectiveCategory == null,
                       );
-                      final rowsModel = _rowsFor(visibleData, cols);
                       final rows = rowsModel.rows;
                       final headerContentHeight = math.max(
                         widget.isMobile ? 20.0 : 24.0,
@@ -1330,11 +1381,8 @@ class _FullscreenFollowPanelState extends State<FullscreenFollowPanel> {
             TextButton(
               onPressed: () {
                 _searchController.clear();
-                setState(() {
-                  _searchQuery = '';
-                  _selectedCategory = null;
-                });
-                _jumpToTop();
+                setState(() => _searchQuery = '');
+                _select(_selectedFilterId, null);
               },
               child: const Text('清除筛选'),
             ),

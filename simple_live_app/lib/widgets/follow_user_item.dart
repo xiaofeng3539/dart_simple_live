@@ -63,6 +63,8 @@ class FollowUserItem extends StatelessWidget {
   final Function()? onTap;
   final Function()? onLongPress;
   final bool playing;
+  final bool playingLabelFirst;
+  final Color? playingBackground;
   final FollowUserItemCompactStyle? compactStyle;
   final Color? lightGlassCardColor;
   final ValueListenable<bool>? deferAvatarFetch;
@@ -72,6 +74,8 @@ class FollowUserItem extends StatelessWidget {
     this.onTap,
     this.onLongPress,
     this.playing = false,
+    this.playingLabelFirst = false,
+    this.playingBackground,
     this.compactStyle,
     this.lightGlassCardColor,
     this.deferAvatarFetch,
@@ -218,9 +222,10 @@ class FollowUserItem extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final radius = BorderRadius.circular(style.borderRadius);
+    final showPlayingFirst = playing && playingLabelFirst;
 
     final dotSize = style.avatarSize >= 42 ? 7.5 : 6.5;
-    final cardColor = style.glassSurface
+    final defaultCardColor = style.glassSurface
         ? (playing
             ? (isDark
                 ? colorScheme.primary.withAlpha(76)
@@ -240,6 +245,9 @@ class FollowUserItem extends StatelessWidget {
                 : (style.outlined
                     ? AppColors.lightHover.withAlpha(110)
                     : Colors.transparent)));
+    final cardColor = playing
+        ? playingBackground ?? defaultCardColor
+        : defaultCardColor;
     final cardBorder = style.glassSurface
         ? Border.all(
             color: playing
@@ -407,7 +415,7 @@ class FollowUserItem extends StatelessWidget {
                           Expanded(
                             child: Text.rich(
                               TextSpan(
-                                text: site.name,
+                                text: showPlayingFirst ? null : site.name,
                                 style: TextStyle(
                                   fontSize: style.metaFontSize,
                                   color: metaColor,
@@ -415,7 +423,9 @@ class FollowUserItem extends StatelessWidget {
                                 children: [
                                   if (playing)
                                     TextSpan(
-                                      text: ' · 正在观看',
+                                      text: showPlayingFirst
+                                          ? '正在观看'
+                                          : ' · 正在观看',
                                       style: TextStyle(
                                         fontSize: style.metaFontSize,
                                         color: colorScheme.primary,
@@ -435,6 +445,8 @@ class FollowUserItem extends StatelessWidget {
                                         ],
                                       ),
                                     ),
+                                  if (showPlayingFirst)
+                                    TextSpan(text: ' · ${site.name}'),
                                 ],
                               ),
                               maxLines: 1,

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:simple_live_app/modules/live_room/api_danmaku_panel.dart';
 
 import 'package:floating/floating.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -18,10 +19,13 @@ import 'package:simple_live_app/app/sites.dart';
 import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/app/utils/error_message_formatter.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
+import 'package:simple_live_app/modules/live_room/player/fullscreen_follow_panel.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controls.dart';
 import 'package:simple_live_app/modules/live_room/player/video_filter_quality.dart';
 import 'package:simple_live_app/modules/live_room/player/windows_video_zoom.dart';
 import 'package:simple_live_app/modules/live_room/quick_live_room_sort.dart';
+import 'package:simple_live_app/modules/live_room/windows_follow_sidebar.dart';
+import 'package:simple_live_app/modules/live_room/windows_live_room_row.dart';
 import 'package:simple_live_app/routes/route_path.dart';
 import 'package:simple_live_app/services/follow_service.dart';
 import 'package:simple_live_app/widgets/desktop_refresh_button.dart';
@@ -258,6 +262,7 @@ class LiveRoomPage extends StatelessWidget {
       {bool fullScreen = false, bool portrait = false}) {
     final phoneLayout = portrait && !fullScreen;
     final video = Expanded(child: buildMediaPlayer());
+    final windowsSidebar = Platform.isWindows && !fullScreen && !portrait;
     final sidebar = phoneLayout ? null : RepaintBoundary(child: Column(children: [
       buildUserProfile(context), buildMessageArea(),
     ]));
@@ -267,12 +272,12 @@ class LiveRoomPage extends StatelessWidget {
     ]);
     final playerRow = Platform.isWindows ? Obx(() {
       final requested = controller.officialEditorVisible.value;
-      return LayoutBuilder(builder: (context, constraints) {
-        final available = constraints.maxWidth;
-        const preferredWidth = 300.0;
-        final width = preferredWidth.clamp(0.0, available * 0.85);
-        return row(!phoneLayout && ((!fullScreen && !portrait) || requested), width);
-      });
+      final show = !phoneLayout && (windowsSidebar || requested);
+      return WindowsLiveRoomRow(
+        video: video,
+        sidebar: show ? sidebar : null,
+        resizable: windowsSidebar,
+      );
     }) : row(!fullScreen && !portrait, 300);
     return Column(
       children: [
@@ -801,7 +806,16 @@ class LiveRoomPage extends StatelessWidget {
                   ),
                   if (controller.site.id == Constant.kBiliBili)
                     buildSuperChats(),
-                  buildFollowList(),
+                  if (Platform.isWindows)
+                    Builder(builder: (context) {
+                      final row = context
+                          .findAncestorWidgetOfExactType<WindowsLiveRoomRow>();
+                      return row?.resizable == true
+                          ? WindowsFollowSidebar(room: controller)
+                          : buildFollowList();
+                    })
+                  else
+                    buildFollowList(),
                   buildSettings(),
                 ],
               ),
@@ -1237,6 +1251,17 @@ class LiveRoomPage extends StatelessWidget {
   }
 
   Widget buildFollowList() {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      final room = controller;
+      return FullscreenFollowPanel(
+        controller: room,
+        fromLeft: false,
+        isMobile: true,
+        showHeader: false,
+        roomTab: true,
+        onSelectRoom: (site, roomId) => room.resetRoom(site, roomId),
+      );
+    }
     return Obx(
       () {
         final items = sortQuickLiveRooms(FollowService.instance.liveList.toList(),

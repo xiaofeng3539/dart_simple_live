@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
@@ -7,7 +8,10 @@ import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
 import 'package:simple_live_app/modules/live_room/live_room_page.dart';
 import 'package:simple_live_app/modules/live_room/quick_live_room_sort.dart';
+import 'package:simple_live_app/modules/live_room/windows_follow_sidebar.dart';
+import 'package:simple_live_app/modules/live_room/windows_live_room_row.dart';
 import 'package:simple_live_app/services/follow_service.dart';
+import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:simple_live_app/widgets/follow_user_item.dart';
 
 class _Settings extends AppSettingsController {
@@ -32,6 +36,24 @@ class _Room extends LiveRoomController {
   void onClose() {}
 }
 
+class _SidebarStorage extends LocalStorageService {
+  double? width;
+  int writes = 0;
+
+  @override
+  T getValue<T>(dynamic key, T defaultValue) =>
+      key == LocalStorageService.kWindowsLiveRoomSidebarWidth && width != null
+          ? width as T
+          : defaultValue;
+
+  @override
+  Future<void> setValue<T>(dynamic key, T value) async {
+    expect(key, LocalStorageService.kWindowsLiveRoomSidebarWidth);
+    width = value as double;
+    writes++;
+  }
+}
+
 FollowUser room(String id, String site, String? game, int? heat,
     {int status = 2}) {
   return FollowUser(
@@ -48,7 +70,157 @@ FollowUser room(String id, String site, String? game, int? heat,
 }
 
 void main() {
-  testWidgets('右侧列表随平台设置及现有数据刷新自动重排，复用原卡片', (tester) async {
+  testWidgets('Windows 拖宽侧栏时复用视频子树，松手才保存并可恢复',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final storage = Get.put<LocalStorageService>(_SidebarStorage())
+        as _SidebarStorage;
+    addTearDown(Get.reset);
+    var videoBuilds = 0;
+    final app = MaterialApp(
+      home: Scaffold(
+        body: WindowsLiveRoomRow(
+          video: Expanded(child: Builder(builder: (_) {
+            videoBuilds++;
+            return const SizedBox.expand(key: ValueKey('test-video'));
+          })),
+          sidebar: const SizedBox.expand(),
+          resizable: true,
+        ),
+      ),
+    );
+    await tester.pumpWidget(app);
+    final divider = find.byKey(const ValueKey('windows-room-sidebar-divider'));
+    final sidebar = find.byKey(const ValueKey('windows-room-sidebar'));
+    final video = find.byKey(const ValueKey('test-video'));
+    final initialVideo = tester.element(video);
+    final initialBuilds = videoBuilds;
+    expect(tester.getSize(sidebar).width, 300);
+    expect(tester.widget<MouseRegion>(divider).cursor,
+        SystemMouseCursors.resizeLeftRight);
+    final drag = await tester.startGesture(
+      tester.getCenter(divider),
+      kind: PointerDeviceKind.mouse,
+    );
+    await drag.moveBy(const Offset(-165, 0));
+    await tester.pump();
+    expect(tester.getSize(sidebar).width, greaterThan(420));
+    expect(storage.writes, 0);
+    await drag.moveBy(const Offset(-350, 0));
+    await tester.pump();
+    expect(tester.getSize(sidebar).width, 580);
+    expect(tester.getSize(video).width, 620);
+    expect(tester.element(video), same(initialVideo));
+    expect(videoBuilds, initialBuilds);
+    await drag.up();
+    await tester.pump();
+    expect(storage.writes, 1);
+    expect(storage.width, 580);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(app);
+    expect(tester.getSize(sidebar).width, 580);
+    final restoredVideo = tester.element(video);
+    final beforeResetBuilds = videoBuilds;
+    tester.view.physicalSize = const Size(520, 600);
+    await tester.pump();
+    expect(storage.width, 580);
+    final boundary = tester.getCenter(divider);
+    await tester.tapAt(boundary, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(boundary, kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    expect(storage.width, 300);
+    expect(tester.getSize(sidebar).width, 300);
+    expect(tester.getSize(video).width, 220);
+    expect(tester.element(video), same(restoredVideo));
+    expect(videoBuilds, beforeResetBuilds);
+
+    tester.view.physicalSize = const Size(1200, 600);
+    await tester.pump();
+    expect(tester.getSize(video).width, 900);
+    final narrow = await tester.startGesture(
+      tester.getCenter(divider),
+      kind: PointerDeviceKind.mouse,
+    );
+    await narrow.moveBy(const Offset(100, 0));
+    await tester.pump();
+    expect(tester.getSize(sidebar).width, 288);
+    await narrow.up();
+    await tester.pump();
+    expect(storage.width, 288);
+    final beforeVisibleResetBuilds = videoBuilds;
+    final wideBoundary = tester.getCenter(divider);
+    await tester.tapAt(wideBoundary, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(wideBoundary, kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    expect(tester.getSize(sidebar).width, 300);
+    expect(storage.width, 300);
+    expect(tester.element(video), same(restoredVideo));
+    expect(videoBuilds, beforeVisibleResetBuilds);
+    await tester.pump(const Duration(milliseconds: 350));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('Windows 侧栏关注可独立折叠、搜索并按宽度切换列数',
+      (tester) async {
+    final settings = Get.put<AppSettingsController>(_Settings());
+    settings.siteSort.assignAll(['huya', 'douyin']);
+    final service = Get.put<FollowService>(_Follows());
+    final controller = Get.put<LiveRoomController>(_Room());
+    addTearDown(Get.reset);
+    service.liveList.assignAll([
+      room('1', 'huya', '英雄联盟', 40),
+      room('d1', 'douyin', '英雄联盟', 10),
+      room('h2', 'huya', '无畏契约', 20),
+    ]);
+    final width = ValueNotifier(300.0);
+    addTearDown(width.dispose);
+    await tester.pumpWidget(GetMaterialApp(
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.topLeft,
+          child: ValueListenableBuilder<double>(
+            valueListenable: width,
+            child: WindowsFollowSidebar(room: controller),
+            builder: (_, value, child) => SizedBox(width: value, child: child),
+          ),
+        ),
+      ),
+    ));
+    final first = find.widgetWithText(FollowUserItem, '1');
+    final second = find.widgetWithText(FollowUserItem, 'd1');
+    final other = find.widgetWithText(FollowUserItem, 'h2');
+    expect(tester.getTopLeft(first).dy, lessThan(tester.getTopLeft(second).dy));
+    expect(tester.widget<FollowUserItem>(first).playing, isTrue);
+    final ink = tester.widget<Ink>(
+      find.descendant(of: first, matching: find.byType(Ink)).first,
+    );
+    expect((ink.decoration! as BoxDecoration).color!.a, lessThan(1));
+    expect(find.text('2 人直播'), findsOneWidget);
+    width.value = 450;
+    await tester.pump();
+    expect(tester.getTopLeft(first).dy, tester.getTopLeft(second).dy);
+    await tester.tap(find.text('英雄联盟'));
+    await tester.pump();
+    expect(first, findsNothing);
+    expect(second, findsNothing);
+    expect(other, findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'd1');
+    await tester.pump();
+    expect(second, findsOneWidget);
+    expect(other, findsNothing);
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    expect(second, findsNothing);
+    expect(other, findsOneWidget);
+    expect(find.byTooltip('刷新关注状态'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('Windows 右侧列表随平台设置及现有数据刷新自动重排，复用原卡片', (tester) async {
     final settings = Get.put<AppSettingsController>(_Settings());
     settings.siteSort.assignAll(['douyin', 'huya']);
     final service = Get.put<FollowService>(_Follows());
@@ -82,7 +254,7 @@ void main() {
     expect(order(), ['h1', 'd1', 'd2']);
     expect(service.liveList.toList(), items);
     await tester.pumpWidget(const SizedBox.shrink());
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
   test('设置平台顺序优先于分类人数和热度，不修改原列表', () {
     final items = [
       room('d1', 'douyin', '英雄联盟', 10000),

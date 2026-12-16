@@ -91,6 +91,8 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   late Rx<String> rxRoomId;
   String get roomId => rxRoomId.value;
   late Rx<String> rxInitialCover;
+  late final roomFollowSelection = (filterId: '1', category: null as String?).obs;
+  late final roomFollowCategoryOrder = <String>[];
 
   Rx<LiveRoomDetail?> detail = Rx<LiveRoomDetail?>(null);
   String get displayCover => (detail.value?.cover ?? '').isNotEmpty
